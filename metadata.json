@@ -1,0 +1,6 @@
+{
+  "name": "Cây Thông Noel 3D",
+  "description": "Cây thông Giáng Sinh 3D tương tác bằng Three.js với hiệu ứng hạt lấp lánh, hộp quà, tuyết rơi, nhạc Giáng Sinh và khung ảnh kỷ niệm bất ngờ.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

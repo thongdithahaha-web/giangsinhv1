@@ -1,0 +1,251 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #02040a;
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  }
+}
+
+.font-display {
+  font-family: "Outfit", "Plus Jakarta Sans", sans-serif;
+}
+
+.merry-glow-title {
+  text-shadow:
+    0 0 12px rgba(255, 102, 26, 0.85),
+    0 0 28px rgba(255, 72, 0, 0.55);
+}
+
+.merry-card-glow {
+  box-shadow:
+    0 0 22px rgba(255, 106, 26, 0.28),
+    inset 0 0 16px rgba(255, 106, 26, 0.14);
+}
+
+/* 3D Folding Christmas Greeting Card Mechanics */
+.card-scene {
+  perspective: 1800px;
+}
+
+.card-book {
+  transform-style: preserve-3d;
+  transition: transform 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.card-cover {
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  transition: transform 0.95s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.card-cover-open {
+  transform: rotateY(-150deg);
+}
+
+.card-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.card-face-back {
+  transform: rotateY(180deg);
+}
+
+.letter-ruled-bg {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 31px,
+    rgba(180, 142, 110, 0.18) 31px,
+    rgba(180, 142, 110, 0.18) 32px
+  );
+}
+
+@keyframes floatHeart {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-6px) scale(1.08);
+  }
+}
+
+.animate-float-heart {
+  animation: floatHeart 2.4s ease-in-out infinite;
+}
+
+@keyframes caretBlink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-caret-blink {
+  animation: caretBlink 0.75s steps(1) infinite;
+}
+
+/* Fairy-tale rising light beam & magical letter bloom */
+@keyframes fairyBackdropFade {
+  0% {
+    opacity: 0;
+  }
+  35% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.fairy-backdrop-fade {
+  animation: fairyBackdropFade 0.74s ease-out forwards;
+}
+
+@keyframes fairyOriginFlash {
+  0% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(1.35);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+
+.fairy-origin-flash {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fairyOriginFlash 0.65s ease-out forwards;
+}
+
+@keyframes fairyBeamDraw {
+  0% {
+    stroke-dasharray: 100;
+    stroke-dashoffset: 100;
+    opacity: 0.95;
+  }
+  68% {
+    stroke-dasharray: 100;
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+  100% {
+    stroke-dasharray: 100;
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+
+.fairy-beam-stroke {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: fairyBeamDraw 0.76s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes fairySparklePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.15) rotate(0deg);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.25) rotate(45deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.4) translateY(-22px) rotate(110deg);
+  }
+}
+
+.fairy-sparkle-pop {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fairySparklePop 0.58s ease-out forwards;
+}
+
+@keyframes fairyCenterBurst {
+  0%,
+  46% {
+    opacity: 0;
+    transform: scale(0.12) rotate(-22deg);
+  }
+  76% {
+    opacity: 1;
+    transform: scale(1.2) rotate(10deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.85) rotate(28deg);
+  }
+}
+
+.fairy-center-burst {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fairyCenterBurst 0.76s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes fairyLetterBloom {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.52);
+    filter: brightness(1.65);
+  }
+  65% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.03);
+    filter: brightness(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+.animate-fairy-letter-bloom {
+  animation: fairyLetterBloom 0.54s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes fairyAuraDissipate {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+.animate-fairy-aura {
+  animation: fairyAuraDissipate 0.85s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
