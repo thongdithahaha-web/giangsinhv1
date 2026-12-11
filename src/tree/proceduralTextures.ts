@@ -528,12 +528,12 @@ export function createGroundDiscTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Loads a user-selected image File into a square framed Three.js CanvasTexture and data URL.
+ * Loads a user-selected image File or cached IndexedDB Blob into a square framed Three.js CanvasTexture, data URL, and compressed JPEG blob.
  */
 export function createTextureFromImageFile(
-  file: File,
+  file: Blob,
   maxAnisotropy: number,
-): Promise<{ texture: THREE.CanvasTexture; dataUrl: string }> {
+): Promise<{ texture: THREE.CanvasTexture; dataUrl: string; framedBlob: Blob }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
@@ -565,7 +565,14 @@ export function createTextureFromImageFile(
         texture.anisotropy = Math.min(maxAnisotropy, 8);
         texture.needsUpdate = true;
 
-        resolve({ texture, dataUrl: canvas.toDataURL('image/jpeg', 0.9) });
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        canvas.toBlob(
+          (blob) => {
+            resolve({ texture, dataUrl, framedBlob: blob || file });
+          },
+          'image/jpeg',
+          0.85,
+        );
       };
       img.src = String(reader.result);
     };

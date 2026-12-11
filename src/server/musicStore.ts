@@ -12,6 +12,7 @@ export interface MusicTrackMeta {
   uploadedAt: string;
   source?: 'file' | 'url';
   externalUrl?: string;
+  provider?: 'kappa' | 'tmpfiles' | 'url';
 }
 
 export interface SystemMusicState {
@@ -139,8 +140,12 @@ export function resolveSafeUploadPath(targetDir: string, fileName: string): stri
  * Validates external direct audio URLs (rejects non-HTTP(S), embedded credentials, and private/localhost hosts).
  */
 export function validateExternalAudioUrl(rawUrl: string): string | null {
-  const trimmed = (rawUrl || '').trim();
+  let trimmed = (rawUrl || '').trim();
   if (!trimmed || trimmed.length > 2048) return null;
+  const embeddedProto = trimmed.match(/^(?:\.\.?\/|\/)+(https?:\/\/.+)$/i);
+  if (embeddedProto) {
+    trimmed = embeddedProto[1];
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
@@ -158,6 +163,19 @@ export function validateExternalAudioUrl(rawUrl: string): string | null {
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
     ) {
       return null;
+    }
+    if (host === 'tmpfiles.org' || host === 'www.tmpfiles.org') {
+      parsed.protocol = 'https:';
+      parsed.hostname = 'tmpfiles.org';
+      if (!parsed.pathname.startsWith('/dl/')) {
+        parsed.pathname = `/dl${parsed.pathname.startsWith('/') ? '' : '/'}${parsed.pathname}`;
+      }
+    } else if (host === 'kappa.lol' || host.endsWith('.kappa.lol')) {
+      parsed.protocol = 'https:';
+    } else if (host === 'www.dropbox.com' || host === 'dropbox.com') {
+      parsed.protocol = 'https:';
+      parsed.searchParams.delete('dl');
+      parsed.searchParams.set('raw', '1');
     }
     return parsed.toString();
   } catch {
@@ -449,6 +467,9 @@ export class MusicStore {
     url: string;
     title?: string;
     activateNow?: boolean;
+    sizeBytes?: number;
+    mimeType?: string;
+    provider?: 'kappa' | 'tmpfiles' | 'url';
   }): { ok: true; track: MusicTrackMeta; state: SystemMusicState } | { ok: false; error: string } {
     const safeUrl = validateExternalAudioUrl(params.url);
     if (!safeUrl) {
@@ -467,16 +488,28 @@ export class MusicStore {
       // Keep default fallback
     }
 
+    const safeSize =
+      typeof params.sizeBytes === 'number' &&
+      Number.isFinite(params.sizeBytes) &&
+      params.sizeBytes > 0 &&
+      params.sizeBytes <= MAX_AUDIO_BYTES
+        ? Math.round(params.sizeBytes)
+        : 0;
+    const resolvedFormat = resolveAudioFormat(params.mimeType, fallbackName);
+    const safeProvider: 'kappa' | 'tmpfiles' | 'url' =
+      params.provider === 'kappa' || params.provider === 'tmpfiles' ? params.provider : 'url';
+
     const id = crypto.randomUUID();
     const track: MusicTrackMeta = {
       id,
       title: sanitizeTrackTitle(params.title || '', fallbackName),
       fileName: '',
-      mimeType: 'audio/url',
-      sizeBytes: 0,
+      mimeType: resolvedFormat?.mime || 'audio/url',
+      sizeBytes: safeSize,
       uploadedAt: new Date().toISOString(),
       source: 'url',
       externalUrl: safeUrl,
+      provider: safeProvider,
     };
 
     this.state.tracks.unshift(track);

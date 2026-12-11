@@ -52,10 +52,18 @@ test('sanitizeTrackTitle trims unsafe control chars and limits length', () => {
   assert.equal(sanitizeTrackTitle('', 'Silent Night.mp3'), 'Silent Night');
 });
 
-test('validateExternalAudioUrl accepts public HTTPS audio URLs and rejects private/localhost/javascript URLs', () => {
+test('validateExternalAudioUrl normalizes tmpfiles/Dropbox and rejects private/localhost/javascript URLs', () => {
   assert.equal(
     validateExternalAudioUrl('https://cdn.example.com/audio/noel-remix.m4a'),
     'https://cdn.example.com/audio/noel-remix.m4a',
+  );
+  assert.equal(
+    validateExternalAudioUrl('http://tmpfiles.org/12345/noel.mp3'),
+    'https://tmpfiles.org/dl/12345/noel.mp3',
+  );
+  assert.equal(
+    validateExternalAudioUrl('https://www.dropbox.com/s/id123/xmas.mp3?dl=0'),
+    'https://www.dropbox.com/s/id123/xmas.mp3?raw=1',
   );
   assert.equal(validateExternalAudioUrl('http://localhost:3000/secret.mp3'), null);
   assert.equal(validateExternalAudioUrl('http://127.0.0.1/test.mp3'), null);
@@ -63,7 +71,7 @@ test('validateExternalAudioUrl accepts public HTTPS audio URLs and rejects priva
   assert.equal(validateExternalAudioUrl('javascript:alert(1)'), null);
 });
 
-test('MusicStore supports chunked M4A upload assembly, external URLs, config updates, and cleanup', () => {
+test('MusicStore supports chunked M4A upload assembly, cloud/external URLs, config updates, and cleanup', () => {
   const dir = createTempDir('xmas-music-');
   try {
     const store = new MusicStore(dir);
@@ -102,15 +110,22 @@ test('MusicStore supports chunked M4A upload assembly, external URLs, config upd
       assert.equal(fs.statSync(fileInfo.filePath).size, 500);
     }
 
-    // Add an external HTTPS URL track
+    // Add a cloud-uploaded HTTPS URL track with provider + size metadata
     const urlRes = store.saveExternalUrlTrack({
-      url: 'https://cdn.example.com/merry-christmas.mp3',
-      title: 'Merry Christmas Live',
+      url: 'http://tmpfiles.org/556677/merry-christmas.m4a',
+      title: 'Merry Christmas Cloud',
       activateNow: true,
+      sizeBytes: 39390000,
+      mimeType: 'audio/x-m4a',
+      provider: 'tmpfiles',
     });
     assert.equal(urlRes.ok, true);
     if (urlRes.ok) {
       assert.equal(urlRes.track.source, 'url');
+      assert.equal(urlRes.track.externalUrl, 'https://tmpfiles.org/dl/556677/merry-christmas.m4a');
+      assert.equal(urlRes.track.provider, 'tmpfiles');
+      assert.equal(urlRes.track.sizeBytes, 39390000);
+      assert.equal(urlRes.track.mimeType, 'audio/mp4');
       assert.equal(urlRes.state.activeTrackId, urlRes.track.id);
       const del = store.deleteTrack(urlRes.track.id);
       assert.equal(del.ok, true);

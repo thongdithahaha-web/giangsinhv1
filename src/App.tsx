@@ -15,6 +15,10 @@ import { SurpriseModal } from './components/SurpriseModal';
 import { GiftLetterModal } from './components/GiftLetterModal';
 import { FairyLightReveal } from './components/FairyLightReveal';
 import { AdminPage } from './components/AdminPage';
+import { getMediaRecordsByPrefix, saveMediaBlob } from './utils/mediaStorage';
+import { compressImageFile } from './utils/mediaUpload';
+
+const TREE_PHOTO_IDB_PREFIX = 'tree_photo_slot_';
 
 interface FairyRevealState {
   key: number;
@@ -171,7 +175,34 @@ export default function App() {
   );
 
   const callbacksRef = useRef({
-    onMemoriesReady: (items: MemoryItem[]) => setMemories(items),
+    onMemoriesReady: (items: MemoryItem[]) => {
+      setMemories(items);
+      // Restore previously uploaded custom tree photos from IndexedDB (inspired by upload-audio.js)
+      void getMediaRecordsByPrefix(TREE_PHOTO_IDB_PREFIX).then(async (records) => {
+        for (const rec of records) {
+          const slotIdx = Number.parseInt(rec.id.slice(TREE_PHOTO_IDB_PREFIX.length), 10);
+          if (!Number.isInteger(slotIdx) || slotIdx < 0 || slotIdx >= items.length) continue;
+          try {
+            const { texture, dataUrl } = await createTextureFromImageFile(rec.blob, 4);
+            sceneRef.current?.updatePhotoTexture(slotIdx, texture);
+            setMemories((prev) =>
+              prev.map((item, idx) =>
+                idx === slotIdx
+                  ? {
+                      ...item,
+                      title: 'Kỷ Niệm Giáng Sinh Của Bạn',
+                      dateLabel: 'Ảnh đã lưu trên thiết bị',
+                      dataUrl,
+                    }
+                  : item,
+              ),
+            );
+          } catch {
+            // Skip corrupted cached photo
+          }
+        }
+      });
+    },
     onSelectPhoto: (idx: number) => {
       audioRef.current?.playSparkleChime();
       setFairyReveal(null);
@@ -294,8 +325,14 @@ export default function App() {
   const handleUploadPhoto = useCallback(
     async (slotIndex: number, file: File) => {
       try {
-        const { texture, dataUrl } = await createTextureFromImageFile(file, 4);
+        // Compress large camera photos client-side first (adapted from compressImageToJpeg in upload-audio.js)
+        const compressed = await compressImageFile(file, 900, 0.82);
+        const { texture, dataUrl, framedBlob } = await createTextureFromImageFile(
+          compressed.blob,
+          4,
+        );
         sceneRef.current?.updatePhotoTexture(slotIndex, texture);
+        void saveMediaBlob(`${TREE_PHOTO_IDB_PREFIX}${slotIndex}`, framedBlob, file.name);
         setMemories((prev) =>
           prev.map((item, idx) =>
             idx === slotIndex
@@ -309,7 +346,7 @@ export default function App() {
           ),
         );
         audioRef.current?.playSparkleChime();
-        showGiftToast(`Đã treo ảnh của bạn lên khung số ${slotIndex + 1}!`);
+        showGiftToast(`Đã nén & lưu ảnh lên khung số ${slotIndex + 1}!`);
       } catch {
         showGiftToast('Không thể tải ảnh này, vui lòng chọn tệp ảnh khác.');
       }

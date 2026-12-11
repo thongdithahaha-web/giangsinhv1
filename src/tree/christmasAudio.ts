@@ -1,4 +1,5 @@
 import { DEFAULT_CLIENT_MUSIC_STATE, type SystemMusicState } from '../types/music';
+import { getMediaBlob } from '../utils/mediaStorage';
 
 /**
  * Procedural Web Audio API Christmas Music Box ("We Wish You a Merry Christmas" & "Jingle Bells").
@@ -103,7 +104,9 @@ export class ChristmasAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private audioEl: HTMLAudioElement | null = null;
+  private activeObjectUrl: string | null = null;
   private loadedTrackKey: string | null = null;
+  private loadSeq = 0;
   private systemState: SystemMusicState = { ...DEFAULT_CLIENT_MUSIC_STATE };
   private isPlaying = false;
   private stepIndex = 0;
@@ -139,14 +142,31 @@ export class ChristmasAudioEngine {
       this.audioEl = new Audio();
       this.audioEl.preload = 'auto';
       this.audioEl.addEventListener('ended', this.handleCustomTrackEnded);
+      this.audioEl.addEventListener('error', this.handleCustomTrackError);
     }
     return this.audioEl;
+  }
+
+  private revokeActiveObjectUrl() {
+    if (this.activeObjectUrl) {
+      URL.revokeObjectURL(this.activeObjectUrl);
+      this.activeObjectUrl = null;
+    }
   }
 
   private handleCustomTrackEnded = () => {
     if (!this.systemState.loop) {
       this.isPlaying = false;
       this.onPlaybackChange?.(false);
+    }
+  };
+
+  private handleCustomTrackError = () => {
+    // Graceful fallback to built-in Christmas Music Box synth if remote audio stream fails
+    if (!this.isPlaying) return;
+    const ctx = this.ensureContext();
+    if (ctx && this.timerId === null) {
+      this.scheduleNext();
     }
   };
 
@@ -229,20 +249,52 @@ export class ChristmasAudioEngine {
         : `/api/music/audio/${encodeURIComponent(this.systemState.activeTrackId)}?v=${this.systemState.version}`;
 
     const trackKey = `${this.systemState.activeTrackId}:${this.systemState.version}`;
-    if (this.loadedTrackKey !== trackKey) {
-      this.loadedTrackKey = trackKey;
-      audio.src = trackUrl;
-      audio.load();
-    }
     audio.loop = this.systemState.loop;
     audio.volume = Math.max(0, Math.min(1, this.systemState.volume));
 
-    const playPromise = audio.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        // Ignore browser autoplay rejection; user can press Play Music directly
-      });
+    const playNow = () => {
+      if (!this.isPlaying || !this.audioEl) return;
+      const playPromise = this.audioEl.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {
+          // Ignore browser autoplay rejection; user can press Play Music directly
+        });
+      }
+    };
+
+    if (this.loadedTrackKey === trackKey) {
+      playNow();
+      return;
     }
+
+    this.loadedTrackKey = trackKey;
+    const currentSeq = ++this.loadSeq;
+
+    // Check IndexedDB cache first (instant 0ms playback on uploader's device, adapted from upload-audio.js)
+    const cacheKeys = [
+      activeTrack?.externalUrl || '',
+      `track:${this.systemState.activeTrackId}`,
+      trackUrl,
+    ].filter(Boolean);
+
+    void (async () => {
+      let cachedBlob: Blob | null = null;
+      for (const key of cacheKeys) {
+        cachedBlob = await getMediaBlob(key);
+        if (cachedBlob) break;
+      }
+      if (currentSeq !== this.loadSeq || !this.audioEl) return;
+
+      this.revokeActiveObjectUrl();
+      if (cachedBlob) {
+        this.activeObjectUrl = URL.createObjectURL(cachedBlob);
+        this.audioEl.src = this.activeObjectUrl;
+      } else {
+        this.audioEl.src = trackUrl;
+      }
+      this.audioEl.load();
+      playNow();
+    })();
   }
 
   /**
@@ -359,8 +411,10 @@ export class ChristmasAudioEngine {
 
   public dispose(): void {
     this.pause();
+    this.revokeActiveObjectUrl();
     if (this.audioEl) {
       this.audioEl.removeEventListener('ended', this.handleCustomTrackEnded);
+      this.audioEl.removeEventListener('error', this.handleCustomTrackError);
       this.audioEl.src = '';
       this.audioEl = null;
     }

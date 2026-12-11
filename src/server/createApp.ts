@@ -295,18 +295,29 @@ export function createApiApp(customDataDir?: string): Express {
     res.status(201).json({ track: result.track, state: result.state });
   });
 
-  // External direct audio URL registration (ideal for Vercel serverless & large tracks)
+  // External direct audio URL registration (ideal for Vercel serverless & direct cloud uploads)
   app.post('/api/admin/music/url', requireAdmin, (req, res) => {
     const body = (req.body || {}) as {
       url?: unknown;
       title?: unknown;
       activateNow?: unknown;
+      sizeBytes?: unknown;
+      mimeType?: unknown;
+      provider?: unknown;
     };
+
+    const provider =
+      body.provider === 'kappa' || body.provider === 'tmpfiles' || body.provider === 'url'
+        ? body.provider
+        : undefined;
 
     const result = musicStore.saveExternalUrlTrack({
       url: typeof body.url === 'string' ? body.url : '',
       title: typeof body.title === 'string' ? body.title : undefined,
       activateNow: body.activateNow !== false,
+      sizeBytes: typeof body.sizeBytes === 'number' ? body.sizeBytes : undefined,
+      mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+      provider,
     });
 
     if (!result.ok) {

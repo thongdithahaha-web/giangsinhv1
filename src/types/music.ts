@@ -7,6 +7,7 @@ export interface MusicTrackMeta {
   uploadedAt: string;
   source?: 'file' | 'url';
   externalUrl?: string;
+  provider?: 'kappa' | 'tmpfiles' | 'url';
 }
 
 export interface SystemMusicState {

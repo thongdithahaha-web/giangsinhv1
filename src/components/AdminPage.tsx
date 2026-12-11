@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  CloudUpload,
   KeyRound,
   Link2,
   Lock,
@@ -9,12 +10,19 @@ import {
   Music,
   Radio,
   Repeat,
+  Server,
   ShieldCheck,
   Trash2,
   Upload,
   Volume2,
 } from 'lucide-react';
 import type { AdminStatusResponse, MusicTrackMeta, SystemMusicState } from '../types/music';
+import { saveMediaBlob } from '../utils/mediaStorage';
+import {
+  formatCloudProviderLabel,
+  normalizeAudioUrl,
+  uploadAudioDirectToCloud,
+} from '../utils/mediaUpload';
 
 interface AdminPageProps {
   systemMusic: SystemMusicState;
@@ -85,18 +93,34 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
   // Music upload & URL state
   const [uploadTab, setUploadTab] = useState<'file' | 'url'>('file');
+  const [uploadDelivery, setUploadDelivery] = useState<'cloud' | 'server'>('cloud');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
   const [externalUrl, setExternalUrl] = useState('');
   const [trackTitle, setTrackTitle] = useState('');
   const [activateImmediately, setActivateImmediately] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [uploadStage, setUploadStage] = useState<string>('');
   const [savingConfig, setSavingConfig] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [volumeDraft, setVolumeDraft] = useState(Math.round(systemMusic.volume * 100));
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(
     null,
   );
+
+  // Manage instant local audio preview URL cleanly (inspired by upload-audio.js onPreviewReady)
+  useEffect(() => {
+    if (!selectedFile) {
+      setPreviewObjectUrl(null);
+      return;
+    }
+    const objUrl = URL.createObjectURL(selectedFile);
+    setPreviewObjectUrl(objUrl);
+    return () => {
+      URL.revokeObjectURL(objUrl);
+    };
+  }, [selectedFile]);
 
   useEffect(() => {
     setVolumeDraft(Math.round(systemMusic.volume * 100));
@@ -219,6 +243,108 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     }
   };
 
+  const uploadFileToServer = async (
+    file: File,
+    title: string,
+    activateNow: boolean,
+  ): Promise<{ ok: true; state: SystemMusicState; trackId?: string } | { ok: false; expired?: boolean; error: string }> => {
+    if (!adminToken) return { ok: false, expired: true, error: 'Chưa đăng nhập.' };
+
+    if (file.size <= CHUNK_SIZE_BYTES) {
+      setUploadStage('Đang gửi tệp lên máy chủ...');
+      setUploadProgress(40);
+      const res = await fetch('/api/admin/music/upload', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': file.type || 'application/octet-stream',
+          'X-File-Name': encodeURIComponent(file.name),
+          'X-Track-Title': encodeURIComponent(title),
+          'X-Activate-Now': activateNow ? 'true' : 'false',
+        },
+        body: file,
+      });
+      const data = await parseJsonSafe<{
+        track?: MusicTrackMeta;
+        state?: SystemMusicState;
+        error?: string;
+      }>(res);
+      if (res.status === 401) {
+        return { ok: false, expired: true, error: 'Phiên đăng nhập đã hết hạn.' };
+      }
+      if (!res.ok || !data?.state) {
+        return { ok: false, error: data?.error || `Tải tệp nhạc thất bại (HTTP ${res.status}).` };
+      }
+      setUploadProgress(100);
+      return { ok: true, state: data.state, trackId: data.track?.id };
+    }
+
+    const uploadId = `up_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const totalChunks = Math.ceil(file.size / CHUNK_SIZE_BYTES);
+
+    for (let idx = 0; idx < totalChunks; idx++) {
+      setUploadStage(`Đang tải từng phần lên máy chủ (${idx + 1}/${totalChunks})...`);
+      const start = idx * CHUNK_SIZE_BYTES;
+      const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+      const slice = file.slice(start, end);
+
+      const chunkRes = await fetch('/api/admin/music/upload-chunk', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'Content-Type': 'application/octet-stream',
+          'X-Upload-Id': uploadId,
+          'X-Chunk-Index': String(idx),
+        },
+        body: slice,
+      });
+      const chunkData = await parseJsonSafe<{ ok?: boolean; error?: string }>(chunkRes);
+      if (chunkRes.status === 401) {
+        return { ok: false, expired: true, error: 'Phiên đăng nhập đã hết hạn.' };
+      }
+      if (!chunkRes.ok) {
+        return {
+          ok: false,
+          error: chunkData?.error || `Lỗi khi gửi phần ${idx + 1}/${totalChunks} (HTTP ${chunkRes.status}).`,
+        };
+      }
+      setUploadProgress(Math.round(((idx + 1) / (totalChunks + 1)) * 100));
+    }
+
+    setUploadStage('Đang ghép tệp âm thanh trên máy chủ...');
+    const completeRes = await fetch('/api/admin/music/upload-complete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        uploadId,
+        totalChunks,
+        contentType: file.type || undefined,
+        originalName: file.name,
+        title,
+        activateNow,
+      }),
+    });
+    const completeData = await parseJsonSafe<{
+      track?: MusicTrackMeta;
+      state?: SystemMusicState;
+      error?: string;
+    }>(completeRes);
+    if (completeRes.status === 401) {
+      return { ok: false, expired: true, error: 'Phiên đăng nhập đã hết hạn.' };
+    }
+    if (!completeRes.ok || !completeData?.state) {
+      return {
+        ok: false,
+        error: completeData?.error || `Không thể ghép tệp nhạc trên máy chủ (HTTP ${completeRes.status}).`,
+      };
+    }
+    setUploadProgress(100);
+    return { ok: true, state: completeData.state, trackId: completeData.track?.id };
+  };
+
   const handleUploadTrack = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminToken || !selectedFile) return;
@@ -226,108 +352,114 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     if (selectedFile.size > MAX_UPLOAD_BYTES) {
       showNotice(
         'error',
-        `Tệp nhạc (${formatFileSize(selectedFile.size)}) vượt quá giới hạn 60 MB. Hãy dùng tệp nhỏ hơn hoặc tab Link nhạc trực tuyến.`,
+        `Tệp nhạc (${formatFileSize(selectedFile.size)}) vượt quá giới hạn 60 MB. Hãy dùng tệp nhỏ hơn hoặc tab Link trực tuyến.`,
       );
       return;
     }
 
     setUploading(true);
     setUploadProgress(0);
+    setUploadStage('');
     setFeedback(null);
 
+    const fileToUpload = selectedFile;
+    const cleanTitle = trackTitle.trim();
+
     try {
-      // Split any file > 2MB into sequential 2MB chunks so large M4A/MP3 files succeed on Cloud Run & Vercel
-      if (selectedFile.size <= CHUNK_SIZE_BYTES) {
-        const res = await fetch('/api/admin/music/upload', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${adminToken}`,
-            'Content-Type': selectedFile.type || 'application/octet-stream',
-            'X-File-Name': encodeURIComponent(selectedFile.name),
-            'X-Track-Title': encodeURIComponent(trackTitle.trim()),
-            'X-Activate-Now': activateImmediately ? 'true' : 'false',
-          },
-          body: selectedFile,
+      let finalState: SystemMusicState | null = null;
+      let successSuffix = '';
+
+      if (uploadDelivery === 'cloud') {
+        setUploadStage('Đang tải trực tiếp lên đám mây (Kappa / Tmpfiles)...');
+        const cloudResult = await uploadAudioDirectToCloud(fileToUpload, ({ provider, percent }) => {
+          setUploadProgress(percent);
+          setUploadStage(
+            provider === 'kappa'
+              ? `Đang tải lên đám mây Kappa (${percent}%)...`
+              : `Đang tải lên đám mây dự phòng Tmpfiles (${percent}%)...`,
+          );
         });
-        const data = await parseJsonSafe<{ state?: SystemMusicState; error?: string }>(res);
-        if (res.status === 401) {
-          onAuthChange(null, null);
-          setAuthError('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
-          return;
-        }
-        if (!res.ok || !data?.state) {
-          showNotice('error', data?.error || `Tải tệp nhạc thất bại (HTTP ${res.status}).`);
-          return;
-        }
-        setUploadProgress(100);
-        onMusicStateChange(data.state);
-      } else {
-        const uploadId = `up_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-        const totalChunks = Math.ceil(selectedFile.size / CHUNK_SIZE_BYTES);
 
-        for (let idx = 0; idx < totalChunks; idx++) {
-          const start = idx * CHUNK_SIZE_BYTES;
-          const end = Math.min(selectedFile.size, start + CHUNK_SIZE_BYTES);
-          const slice = selectedFile.slice(start, end);
+        if (cloudResult.ok) {
+          setUploadStage('Đang lưu vào bộ nhớ đệm thiết bị & đồng bộ hệ thống...');
+          await saveMediaBlob(cloudResult.url, fileToUpload, fileToUpload.name);
 
-          const chunkRes = await fetch('/api/admin/music/upload-chunk', {
+          const regRes = await fetch('/api/admin/music/url', {
             method: 'POST',
             headers: {
+              'Content-Type': 'application/json',
               Authorization: `Bearer ${adminToken}`,
-              'Content-Type': 'application/octet-stream',
-              'X-Upload-Id': uploadId,
-              'X-Chunk-Index': String(idx),
             },
-            body: slice,
+            body: JSON.stringify({
+              url: cloudResult.url,
+              title: cleanTitle || fileToUpload.name.replace(/\.[^.]+$/, ''),
+              activateNow: activateImmediately,
+              sizeBytes: fileToUpload.size,
+              mimeType: fileToUpload.type || undefined,
+              provider: cloudResult.provider,
+            }),
           });
-          const chunkData = await parseJsonSafe<{ ok?: boolean; error?: string }>(chunkRes);
-          if (chunkRes.status === 401) {
+          const regData = await parseJsonSafe<{
+            track?: MusicTrackMeta;
+            state?: SystemMusicState;
+            error?: string;
+          }>(regRes);
+          if (regRes.status === 401) {
             onAuthChange(null, null);
             setAuthError('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
             return;
           }
-          if (!chunkRes.ok) {
+          if (!regRes.ok || !regData?.state) {
             showNotice(
               'error',
-              chunkData?.error || `Lỗi khi gửi phần ${idx + 1}/${totalChunks} (HTTP ${chunkRes.status}).`,
+              regData?.error || `Không thể đăng ký bài nhạc đám mây (HTTP ${regRes.status}).`,
             );
             return;
           }
-          setUploadProgress(Math.round(((idx + 1) / (totalChunks + 1)) * 100));
+          if (regData.track?.id) {
+            await saveMediaBlob(`track:${regData.track.id}`, fileToUpload, fileToUpload.name);
+          }
+          finalState = regData.state;
+          successSuffix = ` qua ${formatCloudProviderLabel(cloudResult.provider)}`;
+        } else {
+          // Automatic fallback to server-side chunked upload when cloud hosts are unreachable
+          setUploadProgress(0);
+          setUploadStage('Đám mây đang bận, tự động chuyển sang tải qua máy chủ...');
+          const serverRes = await uploadFileToServer(fileToUpload, cleanTitle, activateImmediately);
+          if (!serverRes.ok) {
+            if (serverRes.expired) {
+              onAuthChange(null, null);
+              setAuthError('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
+              return;
+            }
+            showNotice('error', serverRes.error);
+            return;
+          }
+          if (serverRes.trackId) {
+            await saveMediaBlob(`track:${serverRes.trackId}`, fileToUpload, fileToUpload.name);
+          }
+          finalState = serverRes.state;
+          successSuffix = ' qua máy chủ dự phòng';
         }
+      } else {
+        const serverRes = await uploadFileToServer(fileToUpload, cleanTitle, activateImmediately);
+        if (!serverRes.ok) {
+          if (serverRes.expired) {
+            onAuthChange(null, null);
+            setAuthError('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
+            return;
+          }
+          showNotice('error', serverRes.error);
+          return;
+        }
+        if (serverRes.trackId) {
+          await saveMediaBlob(`track:${serverRes.trackId}`, fileToUpload, fileToUpload.name);
+        }
+        finalState = serverRes.state;
+      }
 
-        const completeRes = await fetch('/api/admin/music/upload-complete', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${adminToken}`,
-          },
-          body: JSON.stringify({
-            uploadId,
-            totalChunks,
-            contentType: selectedFile.type || undefined,
-            originalName: selectedFile.name,
-            title: trackTitle.trim(),
-            activateNow: activateImmediately,
-          }),
-        });
-        const completeData = await parseJsonSafe<{ state?: SystemMusicState; error?: string }>(
-          completeRes,
-        );
-        if (completeRes.status === 401) {
-          onAuthChange(null, null);
-          setAuthError('Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.');
-          return;
-        }
-        if (!completeRes.ok || !completeData?.state) {
-          showNotice(
-            'error',
-            completeData?.error || `Không thể ghép tệp nhạc trên máy chủ (HTTP ${completeRes.status}).`,
-          );
-          return;
-        }
-        setUploadProgress(100);
-        onMusicStateChange(completeData.state);
+      if (finalState) {
+        onMusicStateChange(finalState);
       }
 
       setSelectedFile(null);
@@ -338,16 +470,17 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       showNotice(
         'success',
         activateImmediately
-          ? 'Đã tải bài nhạc lên và đồng bộ phát ngay cho toàn hệ thống.'
-          : 'Đã lưu bài nhạc mới vào thư viện hệ thống.',
+          ? `Đã tải bài nhạc lên${successSuffix} và đồng bộ phát ngay cho toàn hệ thống.`
+          : `Đã lưu bài nhạc mới${successSuffix} vào thư viện hệ thống.`,
       );
     } catch {
       showNotice(
         'error',
-        'Kết nối tải tệp bị gián đoạn. Vui lòng thử lại hoặc dùng tab Link nhạc trực tuyến (URL).',
+        'Kết nối tải tệp bị gián đoạn. Vui lòng thử lại hoặc dùng tab Link trực tuyến (URL).',
       );
     } finally {
       setUploading(false);
+      setUploadStage('');
     }
   };
 
@@ -356,6 +489,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     if (!adminToken || !externalUrl.trim()) return;
     setUploading(true);
     setFeedback(null);
+    const normalized = normalizeAudioUrl(externalUrl) || externalUrl.trim();
     try {
       const res = await fetch('/api/admin/music/url', {
         method: 'POST',
@@ -364,9 +498,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           Authorization: `Bearer ${adminToken}`,
         },
         body: JSON.stringify({
-          url: externalUrl.trim(),
+          url: normalized,
           title: trackTitle.trim(),
           activateNow: activateImmediately,
+          provider: 'url',
         }),
       });
       const data = await parseJsonSafe<{ state?: SystemMusicState; error?: string }>(res);
@@ -385,7 +520,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       showNotice(
         'success',
         activateImmediately
-          ? 'Đã lưu link nhạc và đồng bộ phát ngay cho toàn hệ thống.'
+          ? 'Đã chuẩn hóa link nhạc và đồng bộ phát ngay cho toàn hệ thống.'
           : 'Đã thêm link nhạc vào thư viện.',
       );
     } catch {
@@ -631,7 +766,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       <div className="mt-0.5 text-xs text-slate-400 tabular-nums">
                         {activeTrack
                           ? activeTrack.source === 'url'
-                            ? 'Link nhạc trực tuyến (URL)'
+                            ? `${formatCloudProviderLabel(activeTrack.provider)}${activeTrack.sizeBytes > 0 ? ` · ${formatFileSize(activeTrack.sizeBytes)}` : ''}`
                             : `${activeTrack.mimeType} · ${formatFileSize(activeTrack.sizeBytes)}`
                           : 'Jingle Bells & We Wish You a Merry Christmas'}
                       </div>
@@ -754,6 +889,43 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 {uploadTab === 'file' ? (
                   <form key="upload-file-form" onSubmit={handleUploadTrack} className="mt-4 space-y-4">
                     <div>
+                      <span className="mb-1.5 block text-xs font-medium text-slate-300">
+                        Phương thức tải lên
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setUploadDelivery('cloud')}
+                          className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+                            uploadDelivery === 'cloud'
+                              ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                              : 'border-slate-700/80 bg-[#080d17] text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          <CloudUpload className="h-3.5 w-3.5 shrink-0" />
+                          <span>Đám mây (Vercel)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setUploadDelivery('server')}
+                          className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors ${
+                            uploadDelivery === 'server'
+                              ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                              : 'border-slate-700/80 bg-[#080d17] text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          <Server className="h-3.5 w-3.5 shrink-0" />
+                          <span>Máy chủ chia nhỏ</span>
+                        </button>
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">
+                        {uploadDelivery === 'cloud'
+                          ? 'Tải thẳng từ trình duyệt lên Kappa / Tmpfiles (vượt giới hạn 4.5MB của Vercel), tự dự phòng máy chủ & lưu đệm IndexedDB.'
+                          : 'Chia nhỏ tệp 2MB tải trực tiếp về máy chủ hiện tại và lưu đệm phát nhanh trên thiết bị.'}
+                      </p>
+                    </div>
+
+                    <div>
                       <label
                         htmlFor="audio-file-input"
                         className="mb-1.5 block text-xs font-medium text-slate-300"
@@ -777,9 +949,20 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         className="block w-full rounded-lg border border-slate-700 bg-[#080d17] px-3 py-2 text-xs text-slate-300 file:mr-3 file:rounded-md file:border-0 file:bg-slate-800 file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-100 hover:file:bg-slate-700"
                       />
                       {selectedFile && (
-                        <p className="mt-1.5 text-xs text-slate-400 tabular-nums">
-                          Đã chọn: {selectedFile.name} ({formatFileSize(selectedFile.size)})
-                        </p>
+                        <div className="mt-2 space-y-2 rounded-lg border border-slate-800 bg-[#080d17] p-2.5">
+                          <p className="truncate text-xs text-slate-300 tabular-nums">
+                            Đã chọn: <strong className="text-amber-200">{selectedFile.name}</strong> (
+                            {formatFileSize(selectedFile.size)})
+                          </p>
+                          {previewObjectUrl && (
+                            <audio
+                              key={previewObjectUrl}
+                              controls
+                              src={previewObjectUrl}
+                              className="h-8 w-full"
+                            />
+                          )}
+                        </div>
                       )}
                     </div>
 
@@ -813,9 +996,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
                     {uploading && (
                       <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs text-amber-200 tabular-nums">
-                          <span>Đang tải lên từng phần...</span>
-                          <span>{uploadProgress}%</span>
+                        <div className="flex items-center justify-between gap-2 text-xs text-amber-200 tabular-nums">
+                          <span className="truncate">{uploadStage || 'Đang tải lên...'}</span>
+                          <span className="shrink-0">{uploadProgress}%</span>
                         </div>
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
                           <div
@@ -851,11 +1034,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         id="audio-url-input"
                         type="url"
                         required
-                        placeholder="https://example.com/christmas-remix.mp3"
+                        placeholder="https://kappa.lol/... hoặc https://tmpfiles.org/..."
                         value={externalUrl}
                         onChange={(e) => setExternalUrl(e.target.value)}
                         className="h-9 w-full rounded-lg border border-slate-700 bg-[#080d17] px-3 text-sm text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                       />
+                      <p className="mt-1.5 text-[11px] text-slate-400">
+                        Tự động chuẩn hóa link <code className="font-mono text-slate-300">tmpfiles.org</code> sang link phát trực tiếp <code className="font-mono text-slate-300">/dl/</code> và link Dropbox.
+                      </p>
                     </div>
 
                     <div>
@@ -946,7 +1132,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             )}
                           </div>
                           <div className="mt-0.5 text-xs text-slate-400 tabular-nums">
-                            {formatFileSize(track.sizeBytes)} · Thêm lúc {formatTime(track.uploadedAt)}
+                            {track.source === 'url'
+                              ? `${formatCloudProviderLabel(track.provider)}${track.sizeBytes > 0 ? ` · ${formatFileSize(track.sizeBytes)}` : ''}`
+                              : formatFileSize(track.sizeBytes)}{' '}
+                            · Thêm lúc {formatTime(track.uploadedAt)}
                           </div>
                         </div>
 
