@@ -19,11 +19,24 @@ const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 
 export function resolveRuntimeDataDir(customDir?: string): string {
   if (customDir) return path.resolve(customDir);
-  // Vercel Serverless filesystem (/var/task) is read-only; use os.tmpdir() when deployed on Vercel
-  if (process.env.VERCEL === '1' || process.env.VERCEL === 'true') {
-    return path.join(os.tmpdir(), 'christmas-tree-3d-data');
+  const tmpDataDir = path.join(os.tmpdir(), 'christmas-tree-3d-data');
+  // Vercel Serverless filesystem (/var/task) is read-only; use os.tmpdir() when deployed on Vercel/Lambda
+  if (
+    process.env.VERCEL === '1' ||
+    process.env.VERCEL === 'true' ||
+    Boolean(process.env.VERCEL_ENV) ||
+    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)
+  ) {
+    return tmpDataDir;
   }
-  return path.resolve(process.cwd(), 'data');
+  const localDir = path.resolve(process.cwd(), 'data');
+  try {
+    fs.mkdirSync(localDir, { recursive: true });
+    fs.accessSync(localDir, fs.constants.W_OK);
+    return localDir;
+  } catch {
+    return tmpDataDir;
+  }
 }
 
 function hashPasswordScrypt(password: string, salt: string): Promise<string> {

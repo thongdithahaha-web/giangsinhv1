@@ -1,7 +1,7 @@
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import fs from 'node:fs';
-import { AdminAuthStore, resolveRuntimeDataDir } from './authStore';
-import { MusicStore, type SystemMusicState } from './musicStore';
+import { AdminAuthStore, resolveRuntimeDataDir } from './authStore.js';
+import { MusicStore, type SystemMusicState } from './musicStore.js';
 
 function safeDecodeHeader(val: string | string[] | undefined): string {
   const raw = Array.isArray(val) ? val[0] : val;
@@ -98,8 +98,16 @@ export function createApiApp(customDataDir?: string): Express {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    const initialPayload = `retry: 8000\ndata: ${JSON.stringify(musicStore.getState())}\n\n`;
+    res.write(initialPayload);
+
+    // On Vercel Serverless, close cleanly after delivering current state so functions never hit execution timeouts
+    if (process.env.VERCEL === '1' || process.env.VERCEL === 'true' || Boolean(process.env.VERCEL_ENV)) {
+      res.end();
+      return;
+    }
+
     sseClients.add(res);
-    res.write(`data: ${JSON.stringify(musicStore.getState())}\n\n`);
 
     const heartbeat = setInterval(() => {
       try {

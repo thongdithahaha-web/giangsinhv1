@@ -135,7 +135,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       }
       const res = await fetch('/api/admin/status', { headers });
       const data = await parseJsonSafe<AdminStatusResponse>(res);
-      if (!res.ok || !data) throw new Error('status_failed');
+      if (!res.ok || !data) {
+        setAuthError(`Không thể kết nối máy chủ quản trị (HTTP ${res.status}).`);
+        return;
+      }
+      setAuthError(null);
       setSetupRequired(data.setupRequired);
       setUsername((prev) => prev || data.defaultUsername || 'lekimlam');
       if (adminToken && !data.authenticated) {
