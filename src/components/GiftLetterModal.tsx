@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { BookOpen, Gift, PenLine, Check, X } from 'lucide-react';
+import { BookOpen, Gift, X } from 'lucide-react';
 import type { GiftLetterContent } from '../tree/treeMath';
 import { computeTypewriterState, getCharDelayMs } from '../utils/typewriter';
 
@@ -9,7 +9,6 @@ interface GiftLetterModalProps {
   openedCount: number;
   totalGifts: number;
   onClose: () => void;
-  onSaveCustomLetter: (index: number, lines: string[], signature: string) => void;
 }
 
 /**
@@ -112,7 +111,7 @@ const CardCoverArtwork: React.FC = () => (
 );
 
 /**
- * Cute pixel-inspired winter bunny sending a floating pink heart (playful nod to the reference page).
+ * Cute pixel-inspired winter bunny sending a floating pink heart.
  */
 const CuteBunnyArtwork: React.FC = () => (
   <div className="flex flex-col items-center">
@@ -125,13 +124,10 @@ const CuteBunnyArtwork: React.FC = () => (
       />
     </svg>
     <svg viewBox="0 0 120 100" className="h-24 w-28" aria-hidden="true">
-      {/* Cozy shadow */}
       <ellipse cx="62" cy="88" rx="34" ry="7" fill="rgba(180, 142, 110, 0.22)" />
-      {/* Ears */}
       <ellipse cx="47" cy="24" rx="7" ry="18" fill="#ffffff" stroke="#1e293b" strokeWidth="3" transform="rotate(-14 47 24)" />
       <ellipse cx="59" cy="22" rx="7" ry="18" fill="#ffffff" stroke="#1e293b" strokeWidth="3" transform="rotate(-4 59 22)" />
       <ellipse cx="59" cy="24" rx="3" ry="11" fill="#fbcfe8" transform="rotate(-4 59 24)" />
-      {/* Fluffy body & head */}
       <path
         d="M 32 76 C 24 62 30 42 46 38 C 56 30 78 30 86 44 C 94 56 88 76 74 82 C 62 86 40 86 32 76 Z"
         fill="#ffffff"
@@ -139,13 +135,10 @@ const CuteBunnyArtwork: React.FC = () => (
         strokeWidth="3.2"
         strokeLinejoin="round"
       />
-      {/* Tail */}
       <circle cx="28" cy="68" r="8" fill="#ffffff" stroke="#1e293b" strokeWidth="3" />
-      {/* Happy closed eye, blush & nose */}
       <path d="M 69 47 Q 74 43 79 47" fill="none" stroke="#1e293b" strokeWidth="2.6" strokeLinecap="round" />
       <ellipse cx="70" cy="54" rx="6" ry="3.5" fill="#fbcfe8" />
       <circle cx="85" cy="50" r="2.6" fill="#f472b6" />
-      {/* Little festive scarf */}
       <path d="M 48 64 Q 65 72 82 64" fill="none" stroke="#dc2626" strokeWidth="6" strokeLinecap="round" />
       <path d="M 55 68 L 51 82" stroke="#dc2626" strokeWidth="5.5" strokeLinecap="round" />
     </svg>
@@ -165,12 +158,8 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
   openedCount,
   totalGifts,
   onClose,
-  onSaveCustomLetter,
 }) => {
   const [isCardOpen, setIsCardOpen] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
-  const [draftBody, setDraftBody] = useState('');
-  const [draftSignature, setDraftSignature] = useState('');
   const [visibleChars, setVisibleChars] = useState(0);
 
   const active = activeIndex !== null ? letters[activeIndex] ?? null : null;
@@ -185,11 +174,9 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
   useEffect(() => {
     if (activeIndex === null) {
       setIsCardOpen(false);
-      setIsEditing(false);
       setVisibleChars(0);
       return;
     }
-    setIsEditing(false);
     setIsCardOpen(false);
     setVisibleChars(0);
     const openTimer = window.setTimeout(() => {
@@ -198,9 +185,9 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
     return () => window.clearTimeout(openTimer);
   }, [activeIndex]);
 
-  // Reset typewriter when cover folds closed, or replay when opened / text saved
+  // Reset typewriter when cover folds closed, or replay when opened
   useEffect(() => {
-    if (!active || !isCardOpen || isEditing) {
+    if (!active || !isCardOpen) {
       if (!isCardOpen) setVisibleChars(0);
       return;
     }
@@ -233,48 +220,25 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
     return () => {
       window.clearTimeout(timerId);
     };
-  }, [active, isCardOpen, isEditing, flatChars]);
+  }, [active, isCardOpen, flatChars]);
 
   useEffect(() => {
     if (activeIndex === null) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isEditing) setIsEditing(false);
-        else onClose();
+        onClose();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [activeIndex, isEditing, onClose]);
+  }, [activeIndex, onClose]);
 
   if (activeIndex === null || !active) return null;
 
   const typed = computeTypewriterState(active.lines, active.signature, visibleChars);
 
-  const handleStartEdit = () => {
-    setDraftBody(active.lines.join('\n'));
-    setDraftSignature(active.signature);
-    setIsCardOpen(true);
-    setIsEditing(true);
-  };
-
-  const handleSaveEdit = () => {
-    const cleaned = draftBody
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0);
-    if (cleaned.length > 0) {
-      onSaveCustomLetter(
-        activeIndex,
-        cleaned,
-        draftSignature.trim() || '♥ Your friend ♥',
-      );
-    }
-    setIsEditing(false);
-  };
-
   const handleRevealAll = () => {
-    if (!typed.isComplete && !isEditing) {
+    if (!typed.isComplete) {
       setVisibleChars(typed.totalChars);
     }
   };
@@ -331,7 +295,6 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
             onClick={handleRevealAll}
             className="letter-ruled-bg absolute inset-0 flex flex-col justify-between overflow-hidden rounded-r-xl rounded-l-sm border border-[#d8c7b2] bg-[#faf6ef] p-6 text-[#2c2520] shadow-[0_24px_60px_rgba(0,0,0,0.65)] sm:p-7"
           >
-            {/* Subtle page spine shadow */}
             <div
               className="pointer-events-none absolute inset-y-0 left-0 w-5 bg-gradient-to-r from-black/15 to-transparent"
               aria-hidden="true"
@@ -347,76 +310,32 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
                 </h2>
               </div>
 
-              {isEditing ? (
-                <div className="flex flex-col gap-2.5" onClick={(e) => e.stopPropagation()}>
-                  <label className="text-xs font-semibold text-stone-600" htmlFor="letter-body-input">
-                    Lời chúc của bạn
-                  </label>
-                  <textarea
-                    id="letter-body-input"
-                    rows={6}
-                    value={draftBody}
-                    onChange={(e) => setDraftBody(e.target.value)}
-                    className="w-full resize-none rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm leading-relaxed text-stone-800 focus:border-rose-500 focus:outline-none"
-                  />
-                  <label className="text-xs font-semibold text-stone-600" htmlFor="letter-sig-input">
-                    Ký tên
-                  </label>
-                  <input
-                    id="letter-sig-input"
-                    type="text"
-                    value={draftSignature}
-                    onChange={(e) => setDraftSignature(e.target.value)}
-                    className="w-full rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm text-stone-800 focus:border-rose-500 focus:outline-none"
-                  />
-                  <div className="mt-1 flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setIsEditing(false)}
-                      className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-100"
-                    >
-                      Hủy
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveEdit}
-                      className="flex items-center gap-1 rounded-lg bg-[#be123c] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#9f1239]"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      <span>Lưu thư</span>
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div
-                  aria-live="polite"
-                  className="space-y-2.5 pt-1 text-center text-[14px] leading-[1.68] text-[#3a2f2a] sm:text-[15px]"
-                >
-                  {typed.visibleLines.map((lineText, i) => {
-                    const isActiveLine = !typed.isComplete && typed.activeLineIndex === i;
-                    if (!lineText && !isActiveLine) return null;
-                    return (
-                      <p key={i} className="min-h-[1.68em] font-medium">
-                        {lineText}
-                        {isActiveLine && <TypingCaret />}
-                      </p>
-                    );
-                  })}
-                </div>
-              )}
+              <div
+                aria-live="polite"
+                className="space-y-2.5 pt-1 text-center text-[14px] leading-[1.68] text-[#3a2f2a] sm:text-[15px]"
+              >
+                {typed.visibleLines.map((lineText, i) => {
+                  const isActiveLine = !typed.isComplete && typed.activeLineIndex === i;
+                  if (!lineText && !isActiveLine) return null;
+                  return (
+                    <p key={i} className="min-h-[1.68em] font-medium">
+                      {lineText}
+                      {isActiveLine && <TypingCaret />}
+                    </p>
+                  );
+                })}
+              </div>
             </div>
 
-            {!isEditing && (
-              <div className="relative z-10 mt-4 border-t border-rose-200/70 pt-3 text-right">
-                <p
-                  className="min-h-[1.5em] text-sm font-semibold italic text-[#be123c] sm:text-base"
-                  style={{ fontFamily: 'Georgia, "Times New Roman", serif' }}
-                >
-                  {typed.visibleSignature}
-                  {!typed.isComplete && typed.typingSignature && <TypingCaret />}
-                </p>
-              </div>
-            )}
+            <div className="relative z-10 mt-4 border-t border-rose-200/70 pt-3 text-right">
+              <p
+                className="min-h-[1.5em] text-sm font-semibold italic text-[#be123c] sm:text-base"
+                style={{ fontFamily: 'Georgia, "Times New Roman", serif' }}
+              >
+                {typed.visibleSignature}
+                {!typed.isComplete && typed.typingSignature && <TypingCaret />}
+              </p>
+            </div>
           </div>
 
           {/* FOLDING FRONT COVER (Swings open in 3D on the left hinge) */}
@@ -435,7 +354,6 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
               isCardOpen ? 'card-cover-open' : ''
             }`}
           >
-            {/* Front Face of Cover */}
             <div className="card-face absolute inset-0 flex flex-col items-center justify-center overflow-hidden rounded-r-xl rounded-l-sm border border-[#d6c9bc] bg-[#ebe5de] px-6 text-center shadow-[10px_18px_40px_rgba(0,0,0,0.48)]">
               <CardCoverArtwork />
               <div className="relative z-10 flex flex-col items-center">
@@ -454,7 +372,6 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
               </div>
             </div>
 
-            {/* Inner Left Page (Visible when cover swings open) */}
             <div className="card-face card-face-back absolute inset-0 flex flex-col items-center justify-center overflow-hidden rounded-l-xl rounded-r-sm border border-[#d8c7b2] bg-[#f5efe6] p-6 text-center shadow-[-8px_18px_36px_rgba(0,0,0,0.38)]">
               <div className="pointer-events-none absolute inset-3 rounded-lg border border-amber-700/20" />
               <CuteBunnyArtwork />
@@ -488,15 +405,6 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
 
         <button
           type="button"
-          onClick={handleStartEdit}
-          className="flex h-10 items-center gap-1.5 rounded-lg border border-white/15 bg-[#0f1628] px-3.5 text-xs font-medium text-slate-100 transition-colors hover:border-amber-400/40 hover:bg-white/15 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
-        >
-          <PenLine className="h-3.5 w-3.5" />
-          <span>Tự viết lời chúc</span>
-        </button>
-
-        <button
-          type="button"
           onClick={onClose}
           className="flex h-10 items-center gap-1.5 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
         >
@@ -507,3 +415,4 @@ export const GiftLetterModal: React.FC<GiftLetterModalProps> = ({
     </div>
   );
 };
+

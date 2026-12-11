@@ -220,10 +220,18 @@ export class ChristmasAudioEngine {
     const audio = this.ensureAudioElement();
     if (!audio || !this.systemState.activeTrackId) return;
 
+    const activeTrack = this.systemState.tracks.find(
+      (t) => t.id === this.systemState.activeTrackId,
+    );
+    const trackUrl =
+      activeTrack?.source === 'url' && activeTrack.externalUrl
+        ? activeTrack.externalUrl
+        : `/api/music/audio/${encodeURIComponent(this.systemState.activeTrackId)}?v=${this.systemState.version}`;
+
     const trackKey = `${this.systemState.activeTrackId}:${this.systemState.version}`;
     if (this.loadedTrackKey !== trackKey) {
       this.loadedTrackKey = trackKey;
-      audio.src = `/api/music/audio/${encodeURIComponent(this.systemState.activeTrackId)}?v=${this.systemState.version}`;
+      audio.src = trackUrl;
       audio.load();
     }
     audio.loop = this.systemState.loop;

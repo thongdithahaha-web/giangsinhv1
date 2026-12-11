@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveRuntimeDataDir } from './authStore';
 
 export interface MusicTrackMeta {
   id: string;
@@ -9,6 +10,8 @@ export interface MusicTrackMeta {
   mimeType: string;
   sizeBytes: number;
   uploadedAt: string;
+  source?: 'file' | 'url';
+  externalUrl?: string;
 }
 
 export interface SystemMusicState {
@@ -21,7 +24,8 @@ export interface SystemMusicState {
   updatedAt: string;
 }
 
-export const MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB
+export const MAX_AUDIO_BYTES = 60 * 1024 * 1024; // 60 MB
+export const MAX_CHUNK_BYTES = 3 * 1024 * 1024; // 3 MB per chunk (safe under Vercel 4.5MB limit)
 
 const ALLOWED_AUDIO_TYPES: Record<string, { ext: string; mime: string }> = {
   'audio/mpeg': { ext: '.mp3', mime: 'audio/mpeg' },
@@ -32,8 +36,10 @@ const ALLOWED_AUDIO_TYPES: Record<string, { ext: string; mime: string }> = {
   'audio/ogg': { ext: '.ogg', mime: 'audio/ogg' },
   'audio/mp4': { ext: '.m4a', mime: 'audio/mp4' },
   'audio/x-m4a': { ext: '.m4a', mime: 'audio/mp4' },
+  'audio/m4a': { ext: '.m4a', mime: 'audio/mp4' },
   'audio/aac': { ext: '.aac', mime: 'audio/aac' },
   'audio/flac': { ext: '.flac', mime: 'audio/flac' },
+  'audio/x-flac': { ext: '.flac', mime: 'audio/flac' },
   'audio/webm': { ext: '.webm', mime: 'audio/webm' },
 };
 
@@ -42,6 +48,7 @@ const ALLOWED_EXTENSIONS: Record<string, { ext: string; mime: string }> = {
   '.wav': { ext: '.wav', mime: 'audio/wav' },
   '.ogg': { ext: '.ogg', mime: 'audio/ogg' },
   '.m4a': { ext: '.m4a', mime: 'audio/mp4' },
+  '.mp4': { ext: '.m4a', mime: 'audio/mp4' },
   '.aac': { ext: '.aac', mime: 'audio/aac' },
   '.flac': { ext: '.flac', mime: 'audio/flac' },
   '.webm': { ext: '.webm', mime: 'audio/webm' },
@@ -106,19 +113,21 @@ export function resolveAudioFormat(
 }
 
 export function sanitizeTrackTitle(rawTitle: string, fallbackName: string): string {
-  const base = (rawTitle || '').trim() || path.basename(fallbackName || 'Nhạc Giáng Sinh', path.extname(fallbackName || ''));
+  const base =
+    (rawTitle || '').trim() ||
+    path.basename(fallbackName || 'Nhạc Giáng Sinh', path.extname(fallbackName || ''));
   const cleaned = base.replace(/[\r\n\t<>]/g, ' ').replace(/\s+/g, ' ').trim();
   return (cleaned || 'Nhạc Giáng Sinh').slice(0, 80);
 }
 
 /**
- * Ensures resolved file path remains strictly confined inside uploadsDir.
+ * Ensures resolved file path remains strictly confined inside targetDir.
  */
-export function resolveSafeUploadPath(uploadsDir: string, fileName: string): string | null {
+export function resolveSafeUploadPath(targetDir: string, fileName: string): string | null {
   if (!fileName || fileName.includes('/') || fileName.includes('\\') || fileName.includes('..')) {
     return null;
   }
-  const baseDir = path.resolve(uploadsDir);
+  const baseDir = path.resolve(targetDir);
   const target = path.resolve(baseDir, fileName);
   if (!target.startsWith(baseDir + path.sep)) {
     return null;
@@ -126,18 +135,55 @@ export function resolveSafeUploadPath(uploadsDir: string, fileName: string): str
   return target;
 }
 
+/**
+ * Validates external direct audio URLs (rejects non-HTTP(S), embedded credentials, and private/localhost hosts).
+ */
+export function validateExternalAudioUrl(rawUrl: string): string | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '::1' ||
+      host.endsWith('.local') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function isSafeUploadId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{8,64}$/.test(id);
+}
+
 export class MusicStore {
   private readonly dataDir: string;
   private readonly uploadsDir: string;
+  private readonly chunksDir: string;
   private readonly configPath: string;
   private state: SystemMusicState;
 
-  constructor(dataDir = path.resolve(process.cwd(), 'data')) {
-    this.dataDir = path.resolve(dataDir);
+  constructor(dataDir?: string) {
+    this.dataDir = resolveRuntimeDataDir(dataDir);
     this.uploadsDir = path.resolve(this.dataDir, 'uploads');
+    this.chunksDir = path.resolve(this.dataDir, 'chunks');
     this.configPath = path.resolve(this.dataDir, 'music-config.json');
 
     fs.mkdirSync(this.uploadsDir, { recursive: true });
+    fs.mkdirSync(this.chunksDir, { recursive: true });
     this.state = this.loadState();
   }
 
@@ -161,7 +207,11 @@ export class MusicStore {
       const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8')) as Partial<SystemMusicState>;
       const tracks = Array.isArray(raw.tracks)
         ? raw.tracks.filter((t) => {
-            if (!t || typeof t.id !== 'string' || typeof t.fileName !== 'string') return false;
+            if (!t || typeof t.id !== 'string') return false;
+            if (t.source === 'url') {
+              return typeof t.externalUrl === 'string' && validateExternalAudioUrl(t.externalUrl) !== null;
+            }
+            if (typeof t.fileName !== 'string') return false;
             const resolved = resolveSafeUploadPath(this.uploadsDir, t.fileName);
             return resolved !== null && fs.existsSync(resolved);
           })
@@ -208,7 +258,7 @@ export class MusicStore {
       return { ok: false, error: 'Tệp nhạc trống.' };
     }
     if (params.buffer.length > MAX_AUDIO_BYTES) {
-      return { ok: false, error: 'Tệp nhạc vượt quá giới hạn 15MB.' };
+      return { ok: false, error: 'Tệp nhạc vượt quá giới hạn 60MB.' };
     }
     const format = resolveAudioFormat(params.contentType, params.originalName);
     if (!format) {
@@ -237,6 +287,196 @@ export class MusicStore {
       mimeType: format.mime,
       sizeBytes: params.buffer.length,
       uploadedAt: new Date().toISOString(),
+      source: 'file',
+    };
+
+    this.state.tracks.unshift(track);
+    if (params.activateNow !== false) {
+      this.state.mode = 'custom';
+      this.state.activeTrackId = track.id;
+    }
+    this.saveState();
+    return { ok: true, track, state: this.getState() };
+  }
+
+  /**
+   * Stores one chunk of a large audio file (up to 60MB total, <=3MB per chunk).
+   */
+  public saveUploadChunk(params: {
+    uploadId: string;
+    chunkIndex: number;
+    buffer: Buffer;
+  }): { ok: true } | { ok: false; error: string } {
+    if (!isSafeUploadId(params.uploadId)) {
+      return { ok: false, error: 'Mã phiên tải lên không hợp lệ.' };
+    }
+    if (!Number.isInteger(params.chunkIndex) || params.chunkIndex < 0 || params.chunkIndex > 200) {
+      return { ok: false, error: 'Chỉ số phần tải lên không hợp lệ.' };
+    }
+    if (!params.buffer || params.buffer.length === 0) {
+      return { ok: false, error: 'Phần dữ liệu tải lên bị trống.' };
+    }
+    if (params.buffer.length > MAX_CHUNK_BYTES) {
+      return { ok: false, error: 'Mỗi phần tải lên vượt quá giới hạn 3MB.' };
+    }
+
+    const chunkFile = `${params.uploadId}-${String(params.chunkIndex).padStart(4, '0')}.part`;
+    const chunkPath = resolveSafeUploadPath(this.chunksDir, chunkFile);
+    if (!chunkPath) {
+      return { ok: false, error: 'Đường dẫn lưu phần tạm không hợp lệ.' };
+    }
+
+    fs.writeFileSync(chunkPath, params.buffer);
+    return { ok: true };
+  }
+
+  /**
+   * Reassembles all uploaded chunks, verifies audio magic bytes & size limit, and activates the track.
+   */
+  public finalizeChunkedUpload(params: {
+    uploadId: string;
+    totalChunks: number;
+    contentType?: string;
+    originalName?: string;
+    title?: string;
+    activateNow?: boolean;
+  }): { ok: true; track: MusicTrackMeta; state: SystemMusicState } | { ok: false; error: string } {
+    if (!isSafeUploadId(params.uploadId)) {
+      return { ok: false, error: 'Mã phiên tải lên không hợp lệ.' };
+    }
+    if (!Number.isInteger(params.totalChunks) || params.totalChunks < 1 || params.totalChunks > 200) {
+      return { ok: false, error: 'Số phần tải lên không hợp lệ.' };
+    }
+
+    const format = resolveAudioFormat(params.contentType, params.originalName);
+    if (!format) {
+      return {
+        ok: false,
+        error: 'Định dạng không được hỗ trợ. Vui lòng dùng MP3, WAV, OGG, M4A, AAC, FLAC hoặc WebM.',
+      };
+    }
+
+    const chunkPaths: string[] = [];
+    let totalSize = 0;
+
+    const cleanupChunks = () => {
+      for (const p of chunkPaths) {
+        try {
+          if (fs.existsSync(p)) fs.unlinkSync(p);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+    };
+
+    for (let i = 0; i < params.totalChunks; i++) {
+      const chunkFile = `${params.uploadId}-${String(i).padStart(4, '0')}.part`;
+      const chunkPath = resolveSafeUploadPath(this.chunksDir, chunkFile);
+      if (!chunkPath || !fs.existsSync(chunkPath)) {
+        cleanupChunks();
+        return { ok: false, error: `Thiếu phần dữ liệu số ${i + 1}. Vui lòng tải lại tệp.` };
+      }
+      const st = fs.statSync(chunkPath);
+      totalSize += st.size;
+      chunkPaths.push(chunkPath);
+      if (totalSize > MAX_AUDIO_BYTES) {
+        cleanupChunks();
+        return { ok: false, error: 'Tệp nhạc vượt quá giới hạn 60MB.' };
+      }
+    }
+
+    if (totalSize === 0) {
+      cleanupChunks();
+      return { ok: false, error: 'Tệp nhạc trống.' };
+    }
+
+    // Verify magic bytes from the first chunk
+    const firstChunkHead = Buffer.alloc(16);
+    const fd = fs.openSync(chunkPaths[0], 'r');
+    try {
+      fs.readSync(fd, firstChunkHead, 0, 16, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    if (!hasValidAudioSignature(firstChunkHead)) {
+      cleanupChunks();
+      return { ok: false, error: 'Nội dung tệp không phải định dạng âm thanh hợp lệ.' };
+    }
+
+    const id = crypto.randomUUID();
+    const fileName = `${id}${format.ext}`;
+    const targetPath = resolveSafeUploadPath(this.uploadsDir, fileName);
+    if (!targetPath) {
+      cleanupChunks();
+      return { ok: false, error: 'Đường dẫn lưu trữ không hợp lệ.' };
+    }
+
+    const outFd = fs.openSync(targetPath, 'w');
+    try {
+      for (const p of chunkPaths) {
+        const data = fs.readFileSync(p);
+        fs.writeSync(outFd, data);
+      }
+    } finally {
+      fs.closeSync(outFd);
+      cleanupChunks();
+    }
+
+    const track: MusicTrackMeta = {
+      id,
+      title: sanitizeTrackTitle(params.title || '', params.originalName || fileName),
+      fileName,
+      mimeType: format.mime,
+      sizeBytes: totalSize,
+      uploadedAt: new Date().toISOString(),
+      source: 'file',
+    };
+
+    this.state.tracks.unshift(track);
+    if (params.activateNow !== false) {
+      this.state.mode = 'custom';
+      this.state.activeTrackId = track.id;
+    }
+    this.saveState();
+    return { ok: true, track, state: this.getState() };
+  }
+
+  /**
+   * Registers a direct external HTTPS audio URL (ideal for Vercel serverless & large mixes).
+   */
+  public saveExternalUrlTrack(params: {
+    url: string;
+    title?: string;
+    activateNow?: boolean;
+  }): { ok: true; track: MusicTrackMeta; state: SystemMusicState } | { ok: false; error: string } {
+    const safeUrl = validateExternalAudioUrl(params.url);
+    if (!safeUrl) {
+      return {
+        ok: false,
+        error: 'Đường dẫn nhạc không hợp lệ. Vui lòng nhập URL công khai bắt đầu bằng https://.',
+      };
+    }
+
+    let fallbackName = 'Nhạc trực tuyến';
+    try {
+      const parsed = new URL(safeUrl);
+      const base = path.basename(parsed.pathname);
+      if (base && base !== '/') fallbackName = decodeURIComponent(base);
+    } catch {
+      // Keep default fallback
+    }
+
+    const id = crypto.randomUUID();
+    const track: MusicTrackMeta = {
+      id,
+      title: sanitizeTrackTitle(params.title || '', fallbackName),
+      fileName: '',
+      mimeType: 'audio/url',
+      sizeBytes: 0,
+      uploadedAt: new Date().toISOString(),
+      source: 'url',
+      externalUrl: safeUrl,
     };
 
     this.state.tracks.unshift(track);
@@ -291,9 +531,11 @@ export class MusicStore {
       return { ok: false, error: 'Không tìm thấy bài nhạc cần xóa.' };
     }
     const [removed] = this.state.tracks.splice(idx, 1);
-    const filePath = resolveSafeUploadPath(this.uploadsDir, removed.fileName);
-    if (filePath && fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+    if (removed.source !== 'url' && removed.fileName) {
+      const filePath = resolveSafeUploadPath(this.uploadsDir, removed.fileName);
+      if (filePath && fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
     }
 
     if (this.state.activeTrackId === id) {
@@ -311,7 +553,7 @@ export class MusicStore {
 
   public getTrackFile(id: string): { track: MusicTrackMeta; filePath: string } | null {
     const track = this.state.tracks.find((t) => t.id === id);
-    if (!track) return null;
+    if (!track || track.source === 'url' || !track.fileName) return null;
     const filePath = resolveSafeUploadPath(this.uploadsDir, track.fileName);
     if (!filePath || !fs.existsSync(filePath)) return null;
     return { track, filePath };

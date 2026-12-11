@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 interface SavedAdminCredential {
@@ -15,6 +16,15 @@ interface SessionRecord {
 }
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
+
+export function resolveRuntimeDataDir(customDir?: string): string {
+  if (customDir) return path.resolve(customDir);
+  // Vercel Serverless filesystem (/var/task) is read-only; use os.tmpdir() when deployed on Vercel
+  if (process.env.VERCEL === '1' || process.env.VERCEL === 'true') {
+    return path.join(os.tmpdir(), 'christmas-tree-3d-data');
+  }
+  return path.resolve(process.cwd(), 'data');
+}
 
 function hashPasswordScrypt(password: string, salt: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -33,22 +43,61 @@ function timingSafeStringEqual(a: string, b: string): boolean {
 
 export class AdminAuthStore {
   private readonly authFilePath: string;
-  private readonly sessions = new Map<string, SessionRecord>();
+  private readonly secretFilePath: string;
+  private readonly revokedTokens = new Set<string>();
   private readonly envUsername: string;
   private readonly envPassword: string;
+  private readonly envSessionSecret: string;
+  private cachedFallbackSecret: string | null = null;
 
   constructor(
-    dataDir = path.resolve(process.cwd(), 'data'),
-    env: { username?: string; password?: string } = {
+    dataDir?: string,
+    env: { username?: string; password?: string; sessionSecret?: string } = {
       username: process.env.ADMIN_USERNAME,
       password: process.env.ADMIN_PASSWORD,
+      sessionSecret: process.env.ADMIN_SESSION_SECRET,
     },
   ) {
-    const resolvedDir = path.resolve(dataDir);
+    const resolvedDir = resolveRuntimeDataDir(dataDir);
     fs.mkdirSync(resolvedDir, { recursive: true });
     this.authFilePath = path.resolve(resolvedDir, 'admin-auth.json');
+    this.secretFilePath = path.resolve(resolvedDir, 'session-secret.key');
     this.envUsername = (env.username || 'lekimlam').trim();
     this.envPassword = (env.password || '').trim();
+    this.envSessionSecret = (env.sessionSecret || '').trim();
+  }
+
+  private getSigningKey(): Buffer {
+    // Deterministic across Vercel serverless instances when ADMIN_SESSION_SECRET or ADMIN_PASSWORD is set
+    if (this.envSessionSecret.length > 0) {
+      return crypto.createHash('sha256').update(`session-secret:${this.envSessionSecret}`).digest();
+    }
+    if (this.envPassword.length > 0) {
+      return crypto
+        .createHash('sha256')
+        .update(`admin-session:${this.envUsername}:${this.envPassword}`)
+        .digest();
+    }
+    const claimed = this.readClaimedCredential();
+    if (claimed) {
+      return crypto
+        .createHash('sha256')
+        .update(`claimed-session:${claimed.username}:${claimed.hash}`)
+        .digest();
+    }
+    if (!this.cachedFallbackSecret) {
+      try {
+        if (fs.existsSync(this.secretFilePath)) {
+          this.cachedFallbackSecret = fs.readFileSync(this.secretFilePath, 'utf8').trim();
+        } else {
+          this.cachedFallbackSecret = crypto.randomBytes(32).toString('hex');
+          fs.writeFileSync(this.secretFilePath, this.cachedFallbackSecret, 'utf8');
+        }
+      } catch {
+        this.cachedFallbackSecret = crypto.randomBytes(32).toString('hex');
+      }
+    }
+    return crypto.createHash('sha256').update(this.cachedFallbackSecret).digest();
   }
 
   private readClaimedCredential(): SavedAdminCredential | null {
@@ -73,9 +122,6 @@ export class AdminAuthStore {
     }
   }
 
-  /**
-   * Returns true if neither process.env.ADMIN_PASSWORD nor a claimed server hash exists yet.
-   */
   public isSetupRequired(): boolean {
     if (this.envPassword.length > 0) return false;
     return this.readClaimedCredential() === null;
@@ -87,10 +133,6 @@ export class AdminAuthStore {
     return claimed?.username || this.envUsername;
   }
 
-  /**
-   * One-time bootstrap route that atomically hashes and stores the initial admin password.
-   * Permanently locks itself once claimed or when ADMIN_PASSWORD env var is configured.
-   */
   public async claimInitialAdmin(
     username: string,
     password: string,
@@ -116,7 +158,6 @@ export class AdminAuthStore {
     };
 
     try {
-      // Atomic exclusive create prevents race conditions on double-claim
       fs.writeFileSync(this.authFilePath, JSON.stringify(payload, null, 2), {
         encoding: 'utf8',
         flag: 'wx',
@@ -139,7 +180,6 @@ export class AdminAuthStore {
 
     const cleanUser = username.trim();
 
-    // Configured process.env password always takes precedence over claimed fallback hash
     if (this.envPassword.length > 0) {
       const userMatch = timingSafeStringEqual(cleanUser, this.envUsername);
       const passMatch = timingSafeStringEqual(password, this.envPassword);
@@ -167,33 +207,66 @@ export class AdminAuthStore {
     return { ok: true, token, username: claimed.username };
   }
 
+  /**
+   * Stateless HMAC-SHA256 signed Bearer token so serverless functions on Vercel
+   * verify sessions cleanly across instances without shared RAM.
+   */
   private createSession(username: string): string {
-    const token = crypto.randomBytes(32).toString('hex');
-    this.sessions.set(token, {
-      username,
-      expiresAt: Date.now() + SESSION_TTL_MS,
-    });
-    return token;
+    const payload = Buffer.from(
+      JSON.stringify({
+        u: username,
+        exp: Date.now() + SESSION_TTL_MS,
+        jti: crypto.randomBytes(12).toString('hex'),
+      }),
+      'utf8',
+    ).toString('base64url');
+
+    const sig = crypto
+      .createHmac('sha256', this.getSigningKey())
+      .update(payload)
+      .digest('base64url');
+
+    return `${payload}.${sig}`;
   }
 
   public verifyBearerHeader(authHeader: string | undefined): SessionRecord | null {
     if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
     const token = authHeader.slice(7).trim();
-    if (!token) return null;
-    const session = this.sessions.get(token);
-    if (!session) return null;
-    if (Date.now() > session.expiresAt) {
-      this.sessions.delete(token);
+    if (!token || this.revokedTokens.has(token)) return null;
+
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payloadB64, sigB64] = parts;
+    if (!payloadB64 || !sigB64) return null;
+
+    const expectedSig = crypto
+      .createHmac('sha256', this.getSigningKey())
+      .update(payloadB64)
+      .digest('base64url');
+
+    if (!timingSafeStringEqual(sigB64, expectedSig)) return null;
+
+    try {
+      const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+        u?: unknown;
+        exp?: unknown;
+      };
+      if (typeof parsed.u !== 'string' || typeof parsed.exp !== 'number') return null;
+      if (Date.now() > parsed.exp) return null;
+      return { username: parsed.u, expiresAt: parsed.exp };
+    } catch {
       return null;
     }
-    return session;
   }
 
   public revokeBearerHeader(authHeader: string | undefined): void {
     if (!authHeader || !authHeader.startsWith('Bearer ')) return;
     const token = authHeader.slice(7).trim();
     if (token) {
-      this.sessions.delete(token);
+      this.revokedTokens.add(token);
+      if (this.revokedTokens.size > 2000) {
+        this.revokedTokens.clear();
+      }
     }
   }
 }

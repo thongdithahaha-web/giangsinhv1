@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChristmasTreeScene, type GiftSelectionEvent } from './tree/ChristmasTreeScene';
 import { ChristmasAudioEngine } from './tree/christmasAudio';
-import { DEFAULT_GIFT_LETTERS, type GiftLetterContent } from './tree/treeMath';
+import { DEFAULT_GIFT_LETTERS } from './tree/treeMath';
 import {
   createTextureFromImageFile,
   type MemoryItem,
@@ -44,9 +44,6 @@ export default function App() {
   const [systemMusic, setSystemMusic] = useState<SystemMusicState>(DEFAULT_CLIENT_MUSIC_STATE);
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [activePhotoIndex, setActivePhotoIndex] = useState<number | null>(null);
-  const [letters, setLetters] = useState<GiftLetterContent[]>(() =>
-    DEFAULT_GIFT_LETTERS.map((l) => ({ ...l, lines: [...l.lines] })),
-  );
   const [activeLetterIndex, setActiveLetterIndex] = useState<number | null>(null);
   const [fairyReveal, setFairyReveal] = useState<FairyRevealState | null>(null);
   const [openedGiftsCount, setOpenedGiftsCount] = useState(0);
@@ -100,16 +97,19 @@ export default function App() {
     audioRef.current = audio;
 
     let cancelled = false;
-    void fetch('/api/music/state')
-      .then((res) => (res.ok ? (res.json() as Promise<SystemMusicState>) : null))
-      .then((state) => {
-        if (!cancelled && state) {
-          applySyncedMusicState(state);
-        }
-      })
-      .catch(() => {
-        // Fallback to default synth music if API unreachable
-      });
+    const syncLatestState = () => {
+      void fetch('/api/music/state', { cache: 'no-store' })
+        .then((res) => (res.ok ? (res.json() as Promise<SystemMusicState>) : null))
+        .then((state) => {
+          if (!cancelled && state) {
+            applySyncedMusicState(state);
+          }
+        })
+        .catch(() => {
+          // Fallback to default synth music if API unreachable
+        });
+    };
+    syncLatestState();
 
     let eventSource: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
@@ -126,6 +126,13 @@ export default function App() {
       };
     }
 
+    // Gentle fallback poll keeps sync reliable on serverless hosts (e.g. Vercel) if SSE disconnects
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncLatestState();
+      }
+    }, 12000);
+
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== 'undefined') {
       channel = new BroadcastChannel('christmas-music-sync');
@@ -139,6 +146,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      window.clearInterval(pollId);
       eventSource?.close();
       channel?.close();
       audio.dispose();
@@ -283,18 +291,6 @@ export default function App() {
     showGiftToast('Đã đóng lại toàn bộ hộp quà để bạn mở lại từ đầu!');
   }, [showGiftToast]);
 
-  const handleSaveCustomLetter = useCallback(
-    (index: number, lines: string[], signature: string) => {
-      setLetters((prev) =>
-        prev.map((item, idx) =>
-          idx === index ? { ...item, lines, signature, label: 'Thư bạn vừa viết' } : item,
-        ),
-      );
-      audioRef.current?.playSparkleChime();
-    },
-    [],
-  );
-
   const handleUploadPhoto = useCallback(
     async (slotIndex: number, file: File) => {
       try {
@@ -421,12 +417,11 @@ export default function App() {
       )}
 
       <GiftLetterModal
-        letters={letters}
+        letters={DEFAULT_GIFT_LETTERS}
         activeIndex={activeLetterIndex}
         openedCount={openedGiftsCount}
         totalGifts={totalGifts}
         onClose={() => setActiveLetterIndex(null)}
-        onSaveCustomLetter={handleSaveCustomLetter}
       />
     </main>
   );

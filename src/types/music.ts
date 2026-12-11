@@ -5,6 +5,8 @@ export interface MusicTrackMeta {
   mimeType: string;
   sizeBytes: number;
   uploadedAt: string;
+  source?: 'file' | 'url';
+  externalUrl?: string;
 }
 
 export interface SystemMusicState {

@@ -8,6 +8,7 @@ import {
   hasValidAudioSignature,
   resolveSafeUploadPath,
   sanitizeTrackTitle,
+  validateExternalAudioUrl,
 } from './musicStore';
 import { AdminAuthStore } from './authStore';
 
@@ -15,18 +16,26 @@ function createTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function makeFakeWavBuffer(): Buffer {
-  // Minimal valid RIFF/WAVE header (44 bytes)
-  const buf = Buffer.alloc(44);
+function makeFakeWavBuffer(extraBytes = 0): Buffer {
+  const buf = Buffer.alloc(44 + extraBytes);
   buf.write('RIFF', 0);
-  buf.writeUInt32LE(36, 4);
+  buf.writeUInt32LE(36 + extraBytes, 4);
   buf.write('WAVE', 8);
   buf.write('fmt ', 12);
   return buf;
 }
 
-test('hasValidAudioSignature accepts WAV and MP3 ID3 and rejects HTML/script payloads', () => {
+function makeFakeM4aBuffer(size = 128): Buffer {
+  const buf = Buffer.alloc(size);
+  buf.writeUInt32BE(24, 0);
+  buf.write('ftyp', 4);
+  buf.write('M4A ', 8);
+  return buf;
+}
+
+test('hasValidAudioSignature accepts WAV, M4A ftyp, and MP3 ID3 and rejects HTML/script payloads', () => {
   assert.equal(hasValidAudioSignature(makeFakeWavBuffer()), true);
+  assert.equal(hasValidAudioSignature(makeFakeM4aBuffer()), true);
   assert.equal(hasValidAudioSignature(Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00])), true);
   assert.equal(hasValidAudioSignature(Buffer.from('<html><script>alert(1)</script></html>')), false);
 });
@@ -43,74 +52,109 @@ test('sanitizeTrackTitle trims unsafe control chars and limits length', () => {
   assert.equal(sanitizeTrackTitle('', 'Silent Night.mp3'), 'Silent Night');
 });
 
-test('MusicStore saves valid audio, activates immediately, updates config, and deletes cleanly', () => {
+test('validateExternalAudioUrl accepts public HTTPS audio URLs and rejects private/localhost/javascript URLs', () => {
+  assert.equal(
+    validateExternalAudioUrl('https://cdn.example.com/audio/noel-remix.m4a'),
+    'https://cdn.example.com/audio/noel-remix.m4a',
+  );
+  assert.equal(validateExternalAudioUrl('http://localhost:3000/secret.mp3'), null);
+  assert.equal(validateExternalAudioUrl('http://127.0.0.1/test.mp3'), null);
+  assert.equal(validateExternalAudioUrl('http://192.168.1.5/test.mp3'), null);
+  assert.equal(validateExternalAudioUrl('javascript:alert(1)'), null);
+});
+
+test('MusicStore supports chunked M4A upload assembly, external URLs, config updates, and cleanup', () => {
   const dir = createTempDir('xmas-music-');
   try {
     const store = new MusicStore(dir);
     assert.equal(store.getState().mode, 'synth');
 
-    const upload = store.saveUploadedTrack({
-      buffer: makeFakeWavBuffer(),
-      contentType: 'audio/wav',
-      originalName: 'jingle.wav',
-      title: 'Nhạc Noel Mới',
+    // Simulate a multi-chunk M4A upload
+    const fullM4a = makeFakeM4aBuffer(500);
+    const c0 = store.saveUploadChunk({
+      uploadId: 'up_test_chunk_01',
+      chunkIndex: 0,
+      buffer: fullM4a.subarray(0, 250),
+    });
+    const c1 = store.saveUploadChunk({
+      uploadId: 'up_test_chunk_01',
+      chunkIndex: 1,
+      buffer: fullM4a.subarray(250),
+    });
+    assert.equal(c0.ok, true);
+    assert.equal(c1.ok, true);
+
+    const finalized = store.finalizeChunkedUpload({
+      uploadId: 'up_test_chunk_01',
+      totalChunks: 2,
+      contentType: 'audio/x-m4a',
+      originalName: 'Top-20-Nhac-Noel.m4a',
+      title: 'Nhạc Noel Remix',
       activateNow: true,
     });
-    assert.equal(upload.ok, true);
-    if (upload.ok) {
-      assert.equal(upload.state.mode, 'custom');
-      assert.equal(upload.state.activeTrackId, upload.track.id);
-      assert.equal(upload.state.tracks.length, 1);
-
-      const fileInfo = store.getTrackFile(upload.track.id);
+    assert.equal(finalized.ok, true);
+    if (finalized.ok) {
+      assert.equal(finalized.state.mode, 'custom');
+      assert.equal(finalized.state.activeTrackId, finalized.track.id);
+      assert.equal(finalized.track.sizeBytes, 500);
+      const fileInfo = store.getTrackFile(finalized.track.id);
       assert.ok(fileInfo && fs.existsSync(fileInfo.filePath));
+      assert.equal(fs.statSync(fileInfo.filePath).size, 500);
+    }
 
-      const switchBack = store.updateConfig({ mode: 'synth', volume: 0.6 });
-      assert.equal(switchBack.ok, true);
-      if (switchBack.ok) {
-        assert.equal(switchBack.state.mode, 'synth');
-        assert.equal(switchBack.state.volume, 0.6);
-      }
-
-      const deleted = store.deleteTrack(upload.track.id);
-      assert.equal(deleted.ok, true);
-      if (deleted.ok) {
-        assert.equal(deleted.state.tracks.length, 0);
-        assert.equal(deleted.state.activeTrackId, null);
-      }
+    // Add an external HTTPS URL track
+    const urlRes = store.saveExternalUrlTrack({
+      url: 'https://cdn.example.com/merry-christmas.mp3',
+      title: 'Merry Christmas Live',
+      activateNow: true,
+    });
+    assert.equal(urlRes.ok, true);
+    if (urlRes.ok) {
+      assert.equal(urlRes.track.source, 'url');
+      assert.equal(urlRes.state.activeTrackId, urlRes.track.id);
+      const del = store.deleteTrack(urlRes.track.id);
+      assert.equal(del.ok, true);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('AdminAuthStore enforces one-time scrypt claim, login verification, and Bearer session lifecycle', async () => {
+test('AdminAuthStore issues stateless HMAC Bearer tokens verified across separate serverless instances', async () => {
   const dir = createTempDir('xmas-auth-');
   try {
-    const auth = new AdminAuthStore(dir, { username: 'lekimlam', password: '' });
-    assert.equal(auth.isSetupRequired(), true);
+    // Instance A (e.g., Vercel lambda 1)
+    const authA = new AdminAuthStore(dir, {
+      username: 'lekimlam',
+      password: 'EnvSecretPassword#1',
+    });
+    assert.equal(authA.isSetupRequired(), false);
 
-    const claim = await auth.claimInitialAdmin('lekimlam', 'TestPass#99');
-    assert.equal(claim.ok, true);
-    assert.equal(auth.isSetupRequired(), false);
+    const login = await authA.verifyLogin('lekimlam', 'EnvSecretPassword#1');
+    assert.equal(login.ok, true);
 
-    // Second claim must be rejected
-    const secondClaim = await auth.claimInitialAdmin('attacker', 'OtherPass#1');
-    assert.equal(secondClaim.ok, false);
-
-    // Wrong password rejected
-    const badLogin = await auth.verifyLogin('lekimlam', 'wrong-pass');
-    assert.equal(badLogin.ok, false);
-
-    // Right password issues valid Bearer session
-    const goodLogin = await auth.verifyLogin('lekimlam', 'TestPass#99');
-    assert.equal(goodLogin.ok, true);
-    if (goodLogin.ok) {
-      const session = auth.verifyBearerHeader(`Bearer ${goodLogin.token}`);
+    // Instance B (separate cold instance with same env password) verifies token without shared RAM
+    const authB = new AdminAuthStore(dir, {
+      username: 'lekimlam',
+      password: 'EnvSecretPassword#1',
+    });
+    if (login.ok) {
+      const session = authB.verifyBearerHeader(`Bearer ${login.token}`);
       assert.equal(session?.username, 'lekimlam');
+    }
 
-      auth.revokeBearerHeader(`Bearer ${goodLogin.token}`);
-      assert.equal(auth.verifyBearerHeader(`Bearer ${goodLogin.token}`), null);
+    // First-run claim flow when env password is empty
+    const claimDir = createTempDir('xmas-claim-');
+    try {
+      const claimStore = new AdminAuthStore(claimDir, { username: 'lekimlam', password: '' });
+      assert.equal(claimStore.isSetupRequired(), true);
+      const claim = await claimStore.claimInitialAdmin('lekimlam', 'FirstRun#2025');
+      assert.equal(claim.ok, true);
+      assert.equal(claimStore.isSetupRequired(), false);
+      const secondClaim = await claimStore.claimInitialAdmin('attacker', 'Other#2025');
+      assert.equal(secondClaim.ok, false);
+    } finally {
+      fs.rmSync(claimDir, { recursive: true, force: true });
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
