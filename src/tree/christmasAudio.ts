@@ -409,6 +409,30 @@ export class ChristmasAudioEngine {
     });
   }
 
+  /**
+   * Sweeping storybook harp & celesta fanfare when the fairy star unlocks the Christmas portal.
+   */
+  public playFairyPortalChime(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const portalNotes = [
+      { freq: N.G4, delay: 0, gain: 0.2 },
+      { freq: N.B4, delay: 110, gain: 0.22 },
+      { freq: N.D5, delay: 220, gain: 0.24 },
+      { freq: N.G5, delay: 340, gain: 0.26 },
+      // Keyhole impact shimmer
+      { freq: N.C5, delay: 980, gain: 0.28 },
+      { freq: N.E5, delay: 1080, gain: 0.28 },
+      { freq: N.G5, delay: 1180, gain: 0.3 },
+      { freq: N.C5 * 2, delay: 1320, gain: 0.24 },
+    ];
+    portalNotes.forEach((note) => {
+      window.setTimeout(() => {
+        this.playBellNote(note.freq, 0.85, note.gain, false);
+      }, note.delay);
+    });
+  }
+
   public dispose(): void {
     this.pause();
     this.revokeActiveObjectUrl();

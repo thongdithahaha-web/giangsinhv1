@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChristmasTreeScene, type GiftSelectionEvent } from './tree/ChristmasTreeScene';
 import { ChristmasAudioEngine } from './tree/christmasAudio';
 import { DEFAULT_GIFT_LETTERS } from './tree/treeMath';
@@ -14,6 +14,7 @@ import { TreeOverlay } from './components/TreeOverlay';
 import { SurpriseModal } from './components/SurpriseModal';
 import { GiftLetterModal } from './components/GiftLetterModal';
 import { FairyLightReveal } from './components/FairyLightReveal';
+import { FairyPortalIntro } from './components/FairyPortalIntro';
 import { AdminPage } from './components/AdminPage';
 import { getMediaRecordsByPrefix, saveMediaBlob } from './utils/mediaStorage';
 import { compressImageFile } from './utils/mediaUpload';
@@ -31,8 +32,16 @@ function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname.startsWith('/admin/');
 }
 
+function shouldShowInitialPortal(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isAdminPath(window.location.pathname)) return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('autostart') !== '1';
+}
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
+  const photoUploadInputRef = useRef<HTMLInputElement | null>(null);
   const sceneRef = useRef<ChristmasTreeScene | null>(null);
   const audioRef = useRef<ChristmasAudioEngine | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -58,6 +67,9 @@ export default function App() {
   const [dockOpen, setDockOpen] = useState(false);
   const [giftToast, setGiftToast] = useState<string | null>(null);
   const [webglError, setWebglError] = useState(false);
+  const [showPortalIntro, setShowPortalIntro] = useState<boolean>(shouldShowInitialPortal);
+  const showPortalIntroRef = useRef<boolean>(showPortalIntro);
+  showPortalIntroRef.current = showPortalIntro;
 
   const onAdminRoute = isAdminPath(pathname);
 
@@ -252,16 +264,36 @@ export default function App() {
       });
       treeScene.setAutoRotate(autoRotate);
       treeScene.setScattered(scattered);
+      treeScene.setStarApexRevealed(!showPortalIntroRef.current);
       sceneRef.current = treeScene;
     } catch {
       setWebglError(true);
     }
 
     const handleKeyShortcut = (e: KeyboardEvent) => {
+      if (showPortalIntroRef.current) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.key.toLowerCase() === 'h' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'l') {
         setDockOpen((prev) => !prev);
+      } else if (key === 'q') {
+        shortcutActionsRef.current.openNextGift();
+      } else if (key === 'd') {
+        shortcutActionsRef.current.resetOpenedGifts();
+      } else if (key === 'x') {
+        shortcutActionsRef.current.toggleAutoRotate();
+      } else if (key === 'b') {
+        shortcutActionsRef.current.toggleScatter();
+      } else if (key === 't') {
+        shortcutActionsRef.current.triggerPhotoUpload();
+      } else if (key === 'g') {
+        shortcutActionsRef.current.resetCamera();
+      } else if (key === 'a') {
+        shortcutActionsRef.current.openAdmin();
+      } else if (key === 'm') {
+        shortcutActionsRef.current.toggleMusic();
       }
     };
     window.addEventListener('keydown', handleKeyShortcut);
@@ -304,12 +336,29 @@ export default function App() {
     sceneRef.current?.resetCamera();
   }, []);
 
-  const handleOpenSurprise = useCallback(() => {
-    if (memories.length === 0) return;
+  const handlePortalStart = useCallback(() => {
+    audioRef.current?.playFairyPortalChime();
+    audioRef.current?.play();
+  }, []);
+
+  const handlePortalApexIgnite = useCallback(() => {
+    sceneRef.current?.triggerStarApexIgnite();
     audioRef.current?.playSparkleChime();
-    setActiveLetterIndex(null);
-    setActivePhotoIndex((prev) => (prev === null ? 0 : (prev + 1) % memories.length));
-  }, [memories.length]);
+  }, []);
+
+  const handlePortalComplete = useCallback(() => {
+    sceneRef.current?.setStarApexRevealed(true);
+    setShowPortalIntro(false);
+  }, []);
+
+  const getStarApexScreenPosition = useCallback(() => {
+    return (
+      sceneRef.current?.getStarApexScreenPosition() ?? {
+        x: window.innerWidth * 0.5,
+        y: window.innerHeight * 0.14,
+      }
+    );
+  }, []);
 
   const handleOpenNextGift = useCallback(() => {
     sceneRef.current?.openNextUnopenedGift();
@@ -363,10 +412,30 @@ export default function App() {
     [handleUploadPhoto, memories.length],
   );
 
-  const activeTrackTitle = useMemo(() => {
-    if (systemMusic.mode !== 'custom' || !systemMusic.activeTrackId) return null;
-    return systemMusic.tracks.find((t) => t.id === systemMusic.activeTrackId)?.title ?? null;
-  }, [systemMusic]);
+  const handleTriggerPhotoUpload = useCallback(() => {
+    photoUploadInputRef.current?.click();
+  }, []);
+
+  const shortcutActionsRef = useRef({
+    openNextGift: handleOpenNextGift,
+    resetOpenedGifts: handleResetOpenedGifts,
+    toggleAutoRotate: handleToggleAutoRotate,
+    toggleScatter: handleToggleScatter,
+    triggerPhotoUpload: handleTriggerPhotoUpload,
+    resetCamera: handleResetCamera,
+    openAdmin: () => navigate('/admin'),
+    toggleMusic: handleToggleMusic,
+  });
+  shortcutActionsRef.current = {
+    openNextGift: handleOpenNextGift,
+    resetOpenedGifts: handleResetOpenedGifts,
+    toggleAutoRotate: handleToggleAutoRotate,
+    toggleScatter: handleToggleScatter,
+    triggerPhotoUpload: handleTriggerPhotoUpload,
+    resetCamera: handleResetCamera,
+    openAdmin: () => navigate('/admin'),
+    toggleMusic: handleToggleMusic,
+  };
 
   if (onAdminRoute) {
     return (
@@ -389,12 +458,30 @@ export default function App() {
       className="relative h-screen w-screen overflow-hidden bg-[#02040a]"
       data-music={isMusicPlaying ? 'playing' : 'paused'}
       data-music-mode={systemMusic.mode}
+      data-dock={dockOpen ? 'open' : 'closed'}
       data-opened-gifts={String(openedGiftsCount)}
       data-fairy-reveal={fairyReveal ? 'active' : 'idle'}
       data-scatter={scattered ? 'scattered' : 'tree'}
       data-modal={activePhotoIndex !== null ? 'open' : 'closed'}
       data-letter={activeLetterIndex !== null ? 'open' : 'closed'}
+      data-portal={showPortalIntro ? 'active' : 'done'}
     >
+      {/* Hidden photo upload input kept mounted so keyboard shortcut T works anytime */}
+      <input
+        ref={photoUploadInputRef}
+        type="file"
+        accept="image/*"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            handleUploadNextPhoto(file);
+          }
+          e.target.value = '';
+        }}
+        className="hidden"
+        aria-label="Treo thêm ảnh kỷ niệm lên cây thông"
+      />
+
       {/* Isolated WebGL canvas mount node outside sibling HUD overlays */}
       <div
         ref={canvasMountRef}
@@ -415,26 +502,34 @@ export default function App() {
         </div>
       )}
 
-      <TreeOverlay
-        isMusicPlaying={isMusicPlaying}
-        onToggleMusic={handleToggleMusic}
-        activeTrackTitle={activeTrackTitle}
-        autoRotate={autoRotate}
-        onToggleAutoRotate={handleToggleAutoRotate}
-        scattered={scattered}
-        onToggleScatter={handleToggleScatter}
-        onResetCamera={handleResetCamera}
-        onOpenSurprise={handleOpenSurprise}
-        onOpenLetter={handleOpenNextGift}
-        openedGiftsCount={openedGiftsCount}
-        totalGifts={totalGifts}
-        onResetOpenedGifts={handleResetOpenedGifts}
-        onUploadNextPhoto={handleUploadNextPhoto}
-        onOpenAdmin={() => navigate('/admin')}
-        dockOpen={dockOpen}
-        onToggleDock={() => setDockOpen((prev) => !prev)}
-        giftToast={giftToast}
-      />
+      {!showPortalIntro && (
+        <TreeOverlay
+          isMusicPlaying={isMusicPlaying}
+          onToggleMusic={handleToggleMusic}
+          autoRotate={autoRotate}
+          onToggleAutoRotate={handleToggleAutoRotate}
+          scattered={scattered}
+          onToggleScatter={handleToggleScatter}
+          onResetCamera={handleResetCamera}
+          onOpenLetter={handleOpenNextGift}
+          openedGiftsCount={openedGiftsCount}
+          totalGifts={totalGifts}
+          onResetOpenedGifts={handleResetOpenedGifts}
+          onTriggerPhotoUpload={handleTriggerPhotoUpload}
+          onOpenAdmin={() => navigate('/admin')}
+          dockOpen={dockOpen}
+          giftToast={giftToast}
+        />
+      )}
+
+      {showPortalIntro && (
+        <FairyPortalIntro
+          getApexScreenPosition={getStarApexScreenPosition}
+          onStartSequence={handlePortalStart}
+          onApexIgnite={handlePortalApexIgnite}
+          onComplete={handlePortalComplete}
+        />
+      )}
 
       <SurpriseModal
         memories={memories}

@@ -18,16 +18,175 @@
   font-family: "Outfit", "Plus Jakarta Sans", sans-serif;
 }
 
-.merry-glow-title {
-  text-shadow:
-    0 0 12px rgba(255, 102, 26, 0.85),
-    0 0 28px rgba(255, 72, 0, 0.55);
+.font-fairy {
+  font-family: "Cormorant Garamond", Georgia, serif;
 }
 
-.merry-card-glow {
-  box-shadow:
-    0 0 22px rgba(255, 106, 26, 0.28),
-    inset 0 0 16px rgba(255, 106, 26, 0.14);
+@keyframes fairyGoldShimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.fairy-gold-title {
+  background: linear-gradient(110deg, #fde68a 0%, #fffbeb 28%, #f59e0b 52%, #fef08a 76%, #fbbf24 100%);
+  background-size: 220% 220%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 18px rgba(251, 191, 36, 0.55)) drop-shadow(0 4px 14px rgba(0, 0, 0, 0.85));
+  animation: fairyGoldShimmer 5.5s ease-in-out infinite;
+}
+
+.portal-stage-3d {
+  perspective: 1450px;
+  transform-style: preserve-3d;
+}
+
+.portal-door-leaf {
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform;
+}
+
+@keyframes portalSeamBreathe {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scaleX(1);
+  }
+  50% {
+    opacity: 0.88;
+    transform: scaleX(1.35);
+  }
+}
+
+.portal-seam-breathe {
+  animation: portalSeamBreathe 2.8s ease-in-out infinite;
+}
+
+@keyframes portalTwinkle {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.2);
+  }
+}
+
+.portal-twinkle {
+  animation: portalTwinkle 3.2s ease-in-out infinite;
+}
+
+@keyframes fairyEyebrowReveal {
+  0% {
+    opacity: 0;
+    letter-spacing: 0.68em;
+    transform: translateY(-10px);
+    filter: blur(6px);
+  }
+  100% {
+    opacity: 1;
+    letter-spacing: 0.34em;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+.fairy-eyebrow-reveal {
+  opacity: 0;
+  animation: fairyEyebrowReveal 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.15s forwards;
+}
+
+@keyframes fairyCharRise {
+  0% {
+    opacity: 0;
+    transform: translateY(24px) scale(0.76) rotate(-4deg);
+    filter: blur(8px) brightness(2.2);
+  }
+  55% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.06) rotate(0.5deg);
+    filter: blur(0) brightness(1.45);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+    filter: blur(0) brightness(1);
+  }
+}
+
+.fairy-char-reveal {
+  display: inline-block;
+  opacity: 0;
+  background: linear-gradient(115deg, #fde68a 0%, #fffbeb 30%, #f59e0b 58%, #fef08a 82%, #fbbf24 100%);
+  background-size: 220% 220%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 16px rgba(251, 191, 36, 0.52)) drop-shadow(0 4px 12px rgba(0, 0, 0, 0.85));
+  animation:
+    fairyCharRise 0.82s cubic-bezier(0.18, 0.92, 0.28, 1) forwards,
+    fairyGoldShimmer 5.2s ease-in-out infinite;
+  will-change: transform, opacity, filter;
+}
+
+@keyframes fairyDoorRise {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.92);
+    filter: brightness(0.7);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+.fairy-door-reveal {
+  opacity: 0;
+  animation: fairyDoorRise 1.15s cubic-bezier(0.22, 1, 0.36, 1) 0.72s forwards;
+}
+
+@keyframes fairyCtaRise {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.fairy-cta-reveal {
+  opacity: 0;
+  animation: fairyCtaRise 0.85s cubic-bezier(0.22, 1, 0.36, 1) 1.65s forwards;
+}
+
+@keyframes fairyButtonSheen {
+  0%,
+  65% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+  }
+}
+
+.fairy-cta-sheen {
+  animation: fairyButtonSheen 3.6s ease-in-out infinite;
 }
 
 /* 3D Folding Christmas Greeting Card Mechanics */

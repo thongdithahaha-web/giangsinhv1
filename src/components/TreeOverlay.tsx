@@ -1,11 +1,8 @@
-import React, { useRef } from 'react';
+import React from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
   Gift,
   ImagePlus,
   MailOpen,
-  Music2,
   Pause,
   Play,
   RotateCcw,
@@ -17,108 +14,64 @@ import {
 interface TreeOverlayProps {
   isMusicPlaying: boolean;
   onToggleMusic: () => void;
-  activeTrackTitle: string | null;
   autoRotate: boolean;
   onToggleAutoRotate: () => void;
   scattered: boolean;
   onToggleScatter: () => void;
   onResetCamera: () => void;
-  onOpenSurprise: () => void;
   onOpenLetter: () => void;
   openedGiftsCount: number;
   totalGifts: number;
   onResetOpenedGifts: () => void;
-  onUploadNextPhoto: (file: File) => void;
+  onTriggerPhotoUpload: () => void;
   onOpenAdmin: () => void;
   dockOpen: boolean;
-  onToggleDock: () => void;
   giftToast: string | null;
 }
 
 export const TreeOverlay: React.FC<TreeOverlayProps> = ({
   isMusicPlaying,
   onToggleMusic,
-  activeTrackTitle,
   autoRotate,
   onToggleAutoRotate,
   scattered,
   onToggleScatter,
   onResetCamera,
-  onOpenSurprise,
   onOpenLetter,
   openedGiftsCount,
   totalGifts,
   onResetOpenedGifts,
-  onUploadNextPhoto,
+  onTriggerPhotoUpload,
   onOpenAdmin,
   dockOpen,
-  onToggleDock,
   giftToast,
 }) => {
-  const uploadInputRef = useRef<HTMLInputElement | null>(null);
-
-  const handleUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      onUploadNextPhoto(file);
-    }
-    e.target.value = '';
-  };
-
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4 sm:p-5">
-      {/* Top Row: Discreet Customization Toggle (left) & Music Control (right, matching reference) */}
-      <div className="flex w-full items-start justify-between gap-3">
+      {/* Top Row: Clean Music Control on right (no top-left toggle button; press L to open/hide controls) */}
+      <div className="flex w-full items-start justify-end">
         <button
           type="button"
-          onClick={onToggleDock}
-          aria-expanded={dockOpen}
-          className="pointer-events-auto flex h-10 items-center gap-1.5 rounded-full border border-white/15 bg-[#101420]/90 px-3.5 text-xs font-medium text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-200 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
+          onClick={onToggleMusic}
+          aria-pressed={isMusicPlaying}
+          aria-label={isMusicPlaying ? 'Tạm dừng nhạc Giáng Sinh' : 'Phát nhạc Giáng Sinh'}
+          className="pointer-events-auto flex h-10 items-center gap-2 rounded-full border border-amber-400/55 bg-[#12151f]/90 px-4 text-sm font-medium text-amber-300 transition-colors hover:border-amber-300 hover:bg-[#1a1f2e] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
         >
-          {dockOpen ? (
+          {isMusicPlaying ? (
             <>
-              <ChevronDown className="h-3.5 w-3.5" />
-              <span>Ẩn tùy chỉnh</span>
+              <Pause className="h-3.5 w-3.5 fill-amber-300" />
+              <span>Pause Music</span>
             </>
           ) : (
             <>
-              <ChevronUp className="h-3.5 w-3.5" />
-              <span>Tùy chỉnh</span>
+              <Play className="h-3.5 w-3.5 fill-amber-300" />
+              <span>Play Music</span>
             </>
           )}
         </button>
-
-        <div className="pointer-events-auto flex flex-col items-end gap-1">
-          <button
-            type="button"
-            onClick={onToggleMusic}
-            aria-pressed={isMusicPlaying}
-            aria-label={isMusicPlaying ? 'Tạm dừng nhạc Giáng Sinh' : 'Phát nhạc Giáng Sinh'}
-            title={activeTrackTitle ? `Nhạc hệ thống: ${activeTrackTitle}` : 'Hộp nhạc Giáng Sinh mặc định'}
-            className="flex h-10 items-center gap-2 rounded-full border border-amber-400/55 bg-[#12151f]/90 px-4 text-sm font-medium text-amber-300 transition-colors hover:border-amber-300 hover:bg-[#1a1f2e] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
-          >
-            {isMusicPlaying ? (
-              <>
-                <Pause className="h-3.5 w-3.5 fill-amber-300" />
-                <span>Pause Music</span>
-              </>
-            ) : (
-              <>
-                <Play className="h-3.5 w-3.5 fill-amber-300" />
-                <span>Play Music</span>
-              </>
-            )}
-          </button>
-          {activeTrackTitle && (
-            <div className="flex max-w-[210px] items-center gap-1.5 rounded-full border border-amber-400/25 bg-[#0c101b]/90 px-2.5 py-0.5 text-[11px] text-amber-200/90">
-              <Music2 className="h-3 w-3 shrink-0 text-amber-300" />
-              <span className="truncate">{activeTrackTitle}</span>
-            </div>
-          )}
-        </div>
       </div>
 
-      {/* Bottom Center: Gift Toast, Optional Expanded Dock, & Glowing Merry Christmas Banner */}
+      {/* Bottom Center: Gift Toast & Keyboard-Toggled Control Dock (L) */}
       <div className="flex w-full flex-col items-center gap-2.5">
         {giftToast && (
           <div
@@ -140,6 +93,9 @@ export const TreeOverlay: React.FC<TreeOverlayProps> = ({
             >
               <MailOpen className="h-3.5 w-3.5" />
               <span>Mở hộp quà kế tiếp</span>
+              <kbd className="ml-0.5 rounded bg-black/35 px-1.5 py-0.5 font-mono text-[10px] text-rose-200/80">
+                Q
+              </kbd>
             </button>
 
             {openedGiftsCount > 0 && (
@@ -150,6 +106,9 @@ export const TreeOverlay: React.FC<TreeOverlayProps> = ({
               >
                 <Gift className="h-3.5 w-3.5" />
                 <span>Đóng lại quà ({openedGiftsCount}/{totalGifts})</span>
+                <kbd className="ml-0.5 rounded bg-black/35 px-1.5 py-0.5 font-mono text-[10px] text-amber-200/80">
+                  D
+                </kbd>
               </button>
             )}
 
@@ -165,6 +124,9 @@ export const TreeOverlay: React.FC<TreeOverlayProps> = ({
             >
               <RotateCw className="h-3.5 w-3.5" />
               <span>{autoRotate ? 'Đang xoay' : 'Tự động xoay'}</span>
+              <kbd className="ml-0.5 rounded bg-black/35 px-1.5 py-0.5 font-mono text-[10px] opacity-80">
+                X
+              </kbd>
             </button>
 
             <button
@@ -179,23 +141,21 @@ export const TreeOverlay: React.FC<TreeOverlayProps> = ({
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>{scattered ? 'Thu lại cây thông' : 'Bung hạt sao'}</span>
+              <kbd className="ml-0.5 rounded bg-black/35 px-1.5 py-0.5 font-mono text-[10px] opacity-80">
+                B
+              </kbd>
             </button>
 
-            <input
-              ref={uploadInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleUpload}
-              className="hidden"
-              aria-label="Treo thêm ảnh kỷ niệm lên cây thông"
-            />
             <button
               type="button"
-              onClick={() => uploadInputRef.current?.click()}
+              onClick={onTriggerPhotoUpload}
               className="flex h-9 items-center gap-1.5 rounded-lg border border-white/12 bg-white/5 px-3 text-xs font-medium text-slate-200 transition-colors hover:border-amber-400/40 hover:bg-white/10 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400"
             >
               <ImagePlus className="h-3.5 w-3.5" />
               <span>Treo ảnh của bạn</span>
+              <kbd className="ml-0.5 rounded bg-black/35 px-1.5 py-0.5 font-mono text-[10px] text-slate-300/80">
+                T
+              </kbd>
             </button>
 
             <button
@@ -205,6 +165,9 @@ export const TreeOverlay: React.FC<TreeOverlayProps> = ({
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>Góc nhìn gốc</span>
+              <kbd className="ml-0.5 rounded bg-black/35 px-1.5 py-0.5 font-mono text-[10px] text-slate-300/80">
+                G
+              </kbd>
             </button>
 
             <button
@@ -214,26 +177,13 @@ export const TreeOverlay: React.FC<TreeOverlayProps> = ({
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span>Quản trị nhạc</span>
+              <kbd className="ml-0.5 rounded bg-black/35 px-1.5 py-0.5 font-mono text-[10px] text-sky-200/80">
+                A
+              </kbd>
             </button>
           </div>
         )}
-
-        {/* Signature Merry Christmas Glowing Banner (matching reference bottom position) */}
-        <button
-          type="button"
-          onClick={onOpenSurprise}
-          aria-label="Merry Christmas — Chạm vào ảnh hoặc hộp quà để xem điều bất ngờ"
-          className="pointer-events-auto merry-card-glow group w-full max-w-[365px] rounded-2xl border-2 border-[#ff6a1a] bg-[#08070a]/92 px-6 py-2.5 text-center transition-transform duration-200 hover:scale-[1.02] focus-visible:outline-2 focus-visible:outline-amber-400"
-        >
-          <div className="font-display merry-glow-title text-xl font-extrabold tracking-[0.14em] text-[#ff6f28] sm:text-2xl">
-            MERRY CHRISTMAS
-          </div>
-          <div className="mt-0.5 text-xs font-medium text-amber-100/95 sm:text-[13px]">
-            Chạm vào ảnh hoặc hộp quà để mở bất ngờ!
-          </div>
-        </button>
       </div>
     </div>
   );
 };
-

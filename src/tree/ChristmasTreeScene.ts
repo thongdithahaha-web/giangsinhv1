@@ -138,6 +138,7 @@ export class ChristmasTreeScene {
   private starGroup: THREE.Group;
   private particleMaterial: THREE.ShaderMaterial;
   private snowGeometry: THREE.BufferGeometry;
+  private snowMaterial: THREE.ShaderMaterial;
   private snowSpeeds: Float32Array;
   private snowDrifts: Float32Array;
 
@@ -161,6 +162,15 @@ export class ChristmasTreeScene {
   private scatterMix = 0;
   private hoveredPhotoIndex: number | null = null;
   private cameraResetting = false;
+  private starApexRevealed = true;
+  private starIgniteAge = -1;
+  private treeLitProgress = 1;
+  private treeLitAnimating = false;
+  private envTexture: THREE.Texture | null = null;
+  private sceneLights: Array<{ light: THREE.Light; baseIntensity: number }> = [];
+  private emissiveMaterials: Array<{ mat: THREE.MeshStandardMaterial; baseIntensity: number }> = [];
+  private auraMat: THREE.SpriteMaterial | null = null;
+  private groundMat: THREE.MeshBasicMaterial | null = null;
 
   private frameId = 0;
   private disposed = false;
@@ -210,6 +220,7 @@ export class ChristmasTreeScene {
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
     const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+    this.envTexture = envRT.texture;
     this.scene.environment = envRT.texture;
     roomEnv.dispose();
     pmremGenerator.dispose();
@@ -248,6 +259,7 @@ export class ChristmasTreeScene {
 
     const snowBuilt = this.buildSnowfall();
     this.snowGeometry = snowBuilt.geometry;
+    this.snowMaterial = snowBuilt.material;
     this.snowSpeeds = snowBuilt.speeds;
     this.snowDrifts = snowBuilt.drifts;
 
@@ -296,6 +308,14 @@ export class ChristmasTreeScene {
     const baseFillLight = new THREE.PointLight(0xffb563, 0.85, 16, 1.7);
     baseFillLight.position.set(0, 2.2, 5.8);
     this.scene.add(baseFillLight);
+
+    this.sceneLights.push(
+      { light: keyLight, baseIntensity: 1.75 },
+      { light: hemiLight, baseIntensity: 0.56 },
+      { light: rimLight, baseIntensity: 0.72 },
+      { light: starLight, baseIntensity: 1.8 },
+      { light: baseFillLight, baseIntensity: 0.85 },
+    );
   }
 
   private setupAtmosphereBackdrop() {
@@ -307,6 +327,7 @@ export class ChristmasTreeScene {
       depthWrite: false,
       opacity: 0.92,
     });
+    this.auraMat = auraMat;
     const auraSprite = new THREE.Sprite(auraMat);
     auraSprite.position.set(0, 6.2, -7.5);
     auraSprite.scale.set(24, 24, 1);
@@ -322,6 +343,7 @@ export class ChristmasTreeScene {
       depthWrite: false,
       opacity: 0.72,
     });
+    this.groundMat = groundMat;
     const groundDisc = new THREE.Mesh(groundGeo, groundMat);
     groundDisc.rotation.x = -Math.PI / 2;
     groundDisc.position.y = -0.02;
@@ -344,6 +366,7 @@ export class ChristmasTreeScene {
         uTime: { value: 0 },
         uScatter: { value: 0 },
         uPixelRatio: { value: pixelRatio },
+        uLitProgress: { value: 1 },
       },
       vertexShader: `
         attribute vec3 aScatter;
@@ -357,6 +380,7 @@ export class ChristmasTreeScene {
 
         varying vec3 vColor;
         varying float vTwinkle;
+        varying float vNormY;
 
         void main() {
           vec3 mixedPos = mix(position, aScatter, uScatter);
@@ -373,6 +397,7 @@ export class ChristmasTreeScene {
 
           float twinkle = 0.74 + 0.26 * sin(uTime * 2.8 + aPhase * 3.0);
           vTwinkle = twinkle;
+          vNormY = clamp(position.y / 11.4, 0.0, 1.0);
           vColor = aColor * (0.88 + 0.32 * twinkle);
 
           float dist = max(1.0, -mvPosition.z);
@@ -380,16 +405,28 @@ export class ChristmasTreeScene {
         }
       `,
       fragmentShader: `
+        uniform float uLitProgress;
         varying vec3 vColor;
         varying float vTwinkle;
+        varying float vNormY;
 
         void main() {
+          if (uLitProgress <= 0.001) discard;
           vec2 p = gl_PointCoord - vec2(0.5);
           float d = length(p);
           if (d > 0.5) discard;
           float core = smoothstep(0.5, 0.08, d);
+
+          // Top-to-bottom golden illumination cascade when the apex star ignites
+          float waveFront = 1.08 - uLitProgress * 1.32;
+          float litMask = smoothstep(waveFront - 0.14, waveFront + 0.18, vNormY);
+          float crest = exp(-pow((vNormY - waveFront) * 8.5, 2.0)) * (1.0 - smoothstep(0.84, 1.0, uLitProgress));
+
           vec3 glowColor = vColor + vec3(0.18, 0.26, 0.14) * pow(core, 2.5) * vTwinkle;
-          gl_FragColor = vec4(glowColor, core * 0.96);
+          glowColor += vec3(1.15, 0.88, 0.25) * crest * 1.35;
+          float alpha = core * 0.96 * litMask;
+          if (alpha <= 0.004) discard;
+          gl_FragColor = vec4(glowColor, alpha);
         }
       `,
       transparent: true,
@@ -471,6 +508,7 @@ export class ChristmasTreeScene {
       emissive: 0x382406,
       emissiveIntensity: 0.35,
     });
+    this.emissiveMaterials.push({ mat: sphereMat, baseIntensity: 0.35 });
 
     const capGeo = new THREE.CylinderGeometry(0.28, 0.34, 0.28, 10);
     const capMat = new THREE.MeshStandardMaterial({
@@ -528,6 +566,10 @@ export class ChristmasTreeScene {
       emissive: 0x713f12,
       emissiveIntensity: 0.25,
     });
+    this.emissiveMaterials.push(
+      { mat: backMat, baseIntensity: 0.32 },
+      { mat: trimMat, baseIntensity: 0.25 },
+    );
 
     const planeGeo = new THREE.PlaneGeometry(1, 1);
     const frameBodyGeo = new THREE.BoxGeometry(1.06, 1.06, 0.045);
@@ -553,6 +595,7 @@ export class ChristmasTreeScene {
         roughness: 0.36,
         metalness: 0.05,
       });
+      this.emissiveMaterials.push({ mat: frontMat, baseIntensity: 0.34 });
       const frontPlane = new THREE.Mesh(planeGeo, frontMat);
       frontPlane.position.z = 0.026;
       cardGroup.add(frontPlane);
@@ -927,43 +970,100 @@ export class ChristmasTreeScene {
 
   private buildSnowfall(): {
     geometry: THREE.BufferGeometry;
+    material: THREE.ShaderMaterial;
     speeds: Float32Array;
     drifts: Float32Array;
   } {
-    const data = generateSnowData(1350);
+    const data = generateSnowData(1550);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
     geo.setAttribute('aSize', new THREE.BufferAttribute(data.sizes, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(data.drifts, 1));
 
     const pixelRatio = this.renderer.getPixelRatio();
     const mat = new THREE.ShaderMaterial({
       uniforms: {
         uPixelRatio: { value: pixelRatio },
+        uTime: { value: 0 },
       },
       vertexShader: `
         attribute float aSize;
+        attribute float aPhase;
         uniform float uPixelRatio;
+        uniform float uTime;
         varying float vAlpha;
+        varying float vPhase;
+        varying float vCrystal;
+        varying float vDepthBlur;
 
         void main() {
           vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * mvPosition;
-          float dist = max(2.0, -mvPosition.z);
-          gl_PointSize = clamp((aSize * 56.0 * uPixelRatio) / dist, 1.4, 9.0);
-          vAlpha = clamp(1.15 - dist / 46.0, 0.25, 0.95);
+          float dist = max(2.2, -mvPosition.z);
+          float pointSz = clamp((aSize * 74.0 * uPixelRatio) / dist, 1.8, 17.5);
+          gl_PointSize = pointSz;
+
+          // Fade smoothly when very close to lens or far into night fog
+          float nearFade = smoothstep(2.4, 7.0, dist);
+          float farFade = clamp(1.12 - dist / 46.0, 0.14, 0.92);
+          float shimmer = 0.84 + 0.16 * sin(uTime * 1.9 + aPhase * 4.5);
+          vAlpha = nearFade * farFade * shimmer;
+          vPhase = aPhase;
+          // Show delicate 6-branch snow crystals on larger mid/foreground flakes
+          vCrystal = smoothstep(5.5, 11.5, pointSz);
+          // Soft camera lens bokeh blur on nearest foreground flakes
+          vDepthBlur = 1.0 - smoothstep(4.0, 12.0, dist);
         }
       `,
       fragmentShader: `
+        uniform float uTime;
         varying float vAlpha;
+        varying float vPhase;
+        varying float vCrystal;
+        varying float vDepthBlur;
+
         void main() {
-          // Crisp luminous square snowflakes matching the reference aesthetic
-          vec2 edge = abs(gl_PointCoord - vec2(0.5));
-          float box = 1.0 - smoothstep(0.42, 0.5, max(edge.x, edge.y));
-          gl_FragColor = vec4(0.95, 0.98, 1.0, box * vAlpha);
+          vec2 uv = gl_PointCoord - vec2(0.5);
+          float r = length(uv);
+          if (r > 0.5) discard;
+
+          // Gentle tumbling rotation per snowflake
+          float rot = vPhase * 2.0 + uTime * (0.32 + 0.25 * sin(vPhase));
+          float cs = cos(rot);
+          float sn = sin(rot);
+          vec2 p = mat2(cs, -sn, sn, cs) * uv;
+
+          // Soft feathery radial snow puff core (zero hard pixel edges)
+          float softFlake = exp(-r * r * mix(16.5, 9.5, vDepthBlur));
+          float outerMist = smoothstep(0.5, 0.12, r) * 0.42;
+
+          // Delicate 6-fold dendritic snowflake crystal pattern for visible flakes
+          float angle = atan(p.y, p.x);
+          float spoke = pow(abs(cos(angle * 3.0)), 6.0);
+          float branch = pow(abs(cos(angle * 3.0 + r * 11.0)), 10.0) * smoothstep(0.46, 0.12, r);
+          float crystalCore = smoothstep(0.22, 0.0, r);
+          float crystalMask = (spoke * smoothstep(0.48, 0.08, r) * 0.72 + branch * 0.36 + crystalCore * 0.85);
+          crystalMask *= smoothstep(0.5, 0.28, r);
+
+          // Blend between soft powdery speck (far/small) and feathery 6-point crystal (near/large)
+          float shape = mix(softFlake + outerMist * 0.55, max(softFlake * 0.72, crystalMask), vCrystal * (1.0 - vDepthBlur * 0.65));
+          // Out-of-focus foreground flakes turn into soft dreamy winter bokeh discs
+          float bokehDisc = smoothstep(0.5, 0.22, r) * (0.58 + 0.22 * smoothstep(0.18, 0.36, r));
+          shape = mix(shape, bokehDisc, vDepthBlur * 0.7);
+
+          // Cool icy frost edge with crisp luminous snow-white core
+          vec3 frostTint = vec3(0.83, 0.92, 1.0);
+          vec3 pureSnow = vec3(0.99, 0.995, 1.0);
+          vec3 col = mix(frostTint, pureSnow, clamp(softFlake * 1.15, 0.0, 1.0));
+
+          float alpha = clamp(shape * vAlpha, 0.0, 0.94);
+          if (alpha < 0.01) discard;
+          gl_FragColor = vec4(col, alpha);
         }
       `,
       transparent: true,
       depthWrite: false,
+      blending: THREE.NormalBlending,
     });
 
     const snowPoints = new THREE.Points(geo, mat);
@@ -971,7 +1071,7 @@ export class ChristmasTreeScene {
     this.scene.add(snowPoints);
     this.disposables.push(geo, mat);
 
-    return { geometry: geo, speeds: data.speeds, drifts: data.drifts };
+    return { geometry: geo, material: mat, speeds: data.speeds, drifts: data.drifts };
   }
 
   public setAutoRotate(enabled: boolean) {
@@ -999,6 +1099,71 @@ export class ChristmasTreeScene {
     this.magicBeamAge = -1;
     this.magicBeamGift = null;
     this.magicBeamGroup.visible = false;
+  }
+
+  private applyTreeIllumination(progress: number): void {
+    const p = Math.max(0, Math.min(1, progress));
+    // Smooth power curve so tree lights bloom dramatically after apex ignition
+    const lightPower = p <= 0.01 ? 0 : Math.pow(p, 0.72);
+    // Brief warm golden overdrive flash right when the star lands on top
+    const flashBoost = p > 0.02 && p < 0.65 ? Math.sin(((p - 0.02) / 0.63) * Math.PI) * 0.65 : 0;
+
+    this.particleMaterial.uniforms.uLitProgress.value = p;
+    this.scene.environment = p > 0.03 ? this.envTexture : null;
+    this.renderer.toneMappingExposure = p <= 0.01 ? 0.05 : 0.05 + 0.99 * lightPower;
+
+    for (let i = 0; i < this.sceneLights.length; i++) {
+      const entry = this.sceneLights[i];
+      entry.light.intensity = entry.baseIntensity * (lightPower + flashBoost * 0.45);
+    }
+    for (let i = 0; i < this.emissiveMaterials.length; i++) {
+      const entry = this.emissiveMaterials[i];
+      entry.mat.emissiveIntensity = entry.baseIntensity * lightPower;
+    }
+    if (this.auraMat) {
+      this.auraMat.opacity = 0.92 * lightPower;
+    }
+    if (this.groundMat) {
+      this.groundMat.opacity = 0.72 * lightPower;
+    }
+  }
+
+  public setStarApexRevealed(revealed: boolean): void {
+    this.starApexRevealed = revealed;
+    this.starGroup.visible = revealed;
+    if (!revealed) {
+      this.treeLitAnimating = false;
+      this.treeLitProgress = 0;
+      this.applyTreeIllumination(0);
+    } else if (!this.treeLitAnimating) {
+      this.treeLitProgress = 1;
+      this.applyTreeIllumination(1);
+      if (this.starIgniteAge < 0) {
+        this.starGroup.scale.setScalar(1);
+      }
+    }
+  }
+
+  public triggerStarApexIgnite(): void {
+    this.starApexRevealed = true;
+    this.starGroup.visible = true;
+    this.starIgniteAge = 0;
+    this.treeLitAnimating = true;
+    if (this.treeLitProgress >= 0.98) {
+      this.treeLitProgress = 0.02;
+    }
+    this.applyTreeIllumination(this.treeLitProgress);
+  }
+
+  public getStarApexScreenPosition(): { x: number; y: number } {
+    this.treeGroup.updateMatrixWorld(true);
+    this.starGroup.getWorldPosition(_projVec);
+    _projVec.project(this.camera);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    return {
+      x: rect.left + (_projVec.x * 0.5 + 0.5) * rect.width,
+      y: rect.top + (-_projVec.y * 0.5 + 0.5) * rect.height,
+    };
   }
 
   public updatePhotoTexture(photoIndex: number, texture: THREE.CanvasTexture) {
@@ -1143,9 +1308,33 @@ export class ChristmasTreeScene {
       this.treeGroup.rotation.y += dt * 0.24;
     }
 
-    // 3. Star gentle rotation & levitation
+    // 3. Star gentle rotation, levitation, fairy-tale ignition flare & top-to-bottom tree lighting cascade
     this.starGroup.rotation.y = this.elapsed * 0.85;
     this.starGroup.position.y = TREE_CONFIG.starY + Math.sin(this.elapsed * 2.1) * 0.08;
+    if (this.treeLitAnimating) {
+      this.treeLitProgress = Math.min(1, this.treeLitProgress + dt / 1.35);
+      this.applyTreeIllumination(this.treeLitProgress);
+      if (this.treeLitProgress >= 1) {
+        this.treeLitAnimating = false;
+      }
+    }
+    if (this.starIgniteAge >= 0) {
+      this.starIgniteAge += dt;
+      const p = Math.min(1, this.starIgniteAge / 1.05);
+      // Dramatic burst scale from 0.25 -> 1.58 -> settles smoothly at 1.0
+      const burstScale =
+        p < 0.26
+          ? 0.25 + (p / 0.26) * 1.33
+          : 1 + 0.58 * Math.pow(1 - (p - 0.26) / 0.74, 2.1);
+      this.starGroup.scale.setScalar(burstScale);
+      this.starGroup.rotation.y += (1 - p) * dt * 5.5;
+      if (p >= 1) {
+        this.starIgniteAge = -1;
+        this.starGroup.scale.setScalar(1);
+      }
+    } else if (this.starApexRevealed) {
+      this.starGroup.scale.setScalar(1);
+    }
 
     // 4. Hanging photo frames gentle sway & hover highlight scale
     for (let i = 0; i < this.photoCards.length; i++) {
@@ -1239,7 +1428,8 @@ export class ChristmasTreeScene {
       }
     }
 
-    // 6. Advance snowfall positions
+    // 6. Advance snowfall positions & crystal tumble time
+    this.snowMaterial.uniforms.uTime.value = this.elapsed;
     const snowPosAttr = this.snowGeometry.getAttribute('position') as THREE.BufferAttribute;
     stepSnowPositions(
       snowPosAttr.array as Float32Array,

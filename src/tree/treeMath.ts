@@ -412,7 +412,7 @@ export function generateGiftBoxes(count = 44, seed = 202612): GiftBoxSpec[] {
 /**
  * Generates falling snowflake particle initial state.
  */
-export function generateSnowData(count = 1350, seed = 9001): SnowData {
+export function generateSnowData(count = 1550, seed = 9001): SnowData {
   const rand = createSeededRandom(seed);
   const positions = new Float32Array(count * 3);
   const speeds = new Float32Array(count);
@@ -428,9 +428,18 @@ export function generateSnowData(count = 1350, seed = 9001): SnowData {
     positions[i3] = SNOW_BOUNDS.minX + rand() * spanX;
     positions[i3 + 1] = SNOW_BOUNDS.minY + rand() * spanY;
     positions[i3 + 2] = SNOW_BOUNDS.minZ + rand() * spanZ;
-    speeds[i] = 0.65 + rand() * 1.45;
-    // Mix of tiny distant snow specks and occasional larger crisp foreground snow squares
-    sizes[i] = rand() < 0.08 ? 2.4 + rand() * 2.1 : 0.75 + rand() * 1.35;
+
+    // Natural size hierarchy: abundant fine snow dust, soft mid flakes, and occasional delicate large crystals
+    const tier = rand();
+    const size =
+      tier < 0.09
+        ? 2.8 + rand() * 2.4
+        : tier < 0.38
+          ? 1.55 + rand() * 1.15
+          : 0.72 + rand() * 0.85;
+    sizes[i] = size;
+    // Larger fluffy flakes settle with gentle weight while fine powder floats lazily
+    speeds[i] = 0.42 + (size / 5.2) * 0.78 + rand() * 0.48;
     drifts[i] = rand() * Math.PI * 2;
   }
 
@@ -438,7 +447,7 @@ export function generateSnowData(count = 1350, seed = 9001): SnowData {
 }
 
 /**
- * Advances snow particle positions by dt seconds with gentle horizontal drift and wrap-around.
+ * Advances snow particle positions by dt seconds with natural swirling winter breeze and wrap-around.
  */
 export function stepSnowPositions(
   positions: Float32Array,
@@ -449,16 +458,26 @@ export function stepSnowPositions(
 ): void {
   const count = speeds.length;
   const spanY = SNOW_BOUNDS.maxY - SNOW_BOUNDS.minY;
+  const globalBreeze = Math.sin(elapsed * 0.22) * 0.28 + 0.14;
   for (let i = 0; i < count; i++) {
     const i3 = i * 3;
+    const phase = drifts[i];
     let y = positions[i3 + 1] - speeds[i] * dt;
     if (y < SNOW_BOUNDS.minY) {
       y += spanY;
     }
     positions[i3 + 1] = y;
-    positions[i3] += Math.sin(elapsed * 0.55 + drifts[i]) * 0.16 * dt;
+
+    // Multi-frequency flutter + gentle winter wind gust in both X and Z
+    const flutterX = Math.sin(elapsed * 0.72 + phase + y * 0.14) * 0.34;
+    const flutterZ = Math.cos(elapsed * 0.54 + phase * 1.3 + y * 0.11) * 0.22;
+    positions[i3] += (globalBreeze + flutterX) * dt;
+    positions[i3 + 2] += flutterZ * dt;
 
     if (positions[i3] > SNOW_BOUNDS.maxX) positions[i3] = SNOW_BOUNDS.minX;
     else if (positions[i3] < SNOW_BOUNDS.minX) positions[i3] = SNOW_BOUNDS.maxX;
+
+    if (positions[i3 + 2] > SNOW_BOUNDS.maxZ) positions[i3 + 2] = SNOW_BOUNDS.minZ;
+    else if (positions[i3 + 2] < SNOW_BOUNDS.minZ) positions[i3 + 2] = SNOW_BOUNDS.maxZ;
   }
 }
